@@ -170,3 +170,15 @@ Report back in `ROBOT_PC_STATE.md`:
 - whether the live view, the stream rates or the arm stalled during any recording;
 - if step 5 was needed: which item failed, what happened, and which branch APE runs on now;
 - anything blocked, and why.
+
+## 2026-11-28-01: Arena pose *mixed* in card 3 (update `ape-discard`)
+Why: for continuous recordings during which the arena is moved between poses or pushed (disturbances), the label choice needs a value that covers the whole recording. Commit `a50c4d9` on `ape-discard` adds *mixed* to the *Arena pose* dropdown (after a0, a1, a2); a demo saved with it gets `arena_pose=mixed` in `manifest.csv` and in its `.meta.json`. Only `ape_ui/static/index.html` changed (one line); nothing on the Training machine needs changing.
+Steps:
+1. Between two sessions. Ask the person at the station before step 3: it restarts APE, and a restart stops every launch APE started. No policy may be running, no demo may be being recorded or saved, and no *Transfer*, *Clear* or evaluation upload job may be running.
+2. In the `rwr_system` checkout APE runs from: `git status --short`. If it lists changes to tracked files under `ape_ui/`, `src/logger/`, `experiments/` or `CLAUDE.md`, stop and report them (blocked); do not commit, stash or discard them. `git status -sb` must show branch `ape-discard`; if it shows another branch, stop and report it (blocked). Otherwise: `git fetch origin && git merge --ff-only origin/ape-discard`, then `git log -1 --oneline` must show `a50c4d9` or a later commit. If the fast-forward is refused, stop and report the message (blocked).
+3. Restart APE (`ape_ui/run.sh`, with its full path). Reload the page in the browser (Ctrl+Shift+R) and check that card 3's *Arena pose* dropdown lists *mixed*. No recording is needed for this check.
+4. Tell the person: use *mixed* for a recording during which the arena is moved between poses or disturbed. A dataset built with `--arena a0` (or a1, a2) leaves these demos out; build without `--arena`, or add `mixed` to the list, to train on them.
+Report back in `ROBOT_PC_STATE.md`:
+- the commit of the code checkout after step 2;
+- whether the dropdown shows *mixed*;
+- anything blocked, and why.
