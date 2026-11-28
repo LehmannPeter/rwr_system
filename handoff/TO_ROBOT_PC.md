@@ -182,3 +182,18 @@ Report back in `ROBOT_PC_STATE.md`:
 - the commit of the code checkout after step 2;
 - whether the dropdown shows *mixed*;
 - anything blocked, and why.
+
+## 2026-11-28-02: Run APE from `main` again
+Why: `ape-discard` (with the arena pose *mixed* of 2026-11-28-01) was merged into `main` on 2026-11-28 (`a198635`); its code is identical to `ape-discard` `a50c4d9`. From now on APE runs from `main`, and later fixes come as `git merge --ff-only origin/main`. If 2026-11-28-01 is not done yet, this instruction covers it: report both IDs.
+Steps:
+1. Between two sessions. Ask the person at the station before step 4: it restarts APE, and a restart stops every launch APE started. No policy may be running, no demo may be being recorded or saved, and no *Transfer*, *Clear* or evaluation upload job may be running.
+2. Free the branch name `main`: it is checked out in the reports worktree `~/rwr_system_main`, and git does not let two worktrees use the same branch. In `~/rwr_system_main`: `git status --short` must print nothing (otherwise stop and report it, blocked). Then `git fetch origin && git switch -c robot-pc-state --track origin/main`. From now on, publish reports from there with `git add handoff/ROBOT_PC_STATE.md && git commit -m "..." && git pull --rebase && git push origin HEAD:main` (a plain `git push` is refused, because the branch name differs from `main`).
+3. In the `rwr_system` checkout APE runs from (`~/Projects/rwr_system`): `git status --short`. If it lists changes to tracked files under `ape_ui/`, `src/logger/`, `experiments/` or `CLAUDE.md`, stop and report them (blocked); do not commit, stash or discard them. Note the branch and commit (`git status -sb`, `git log -1 --oneline`). Then `git switch main && git merge --ff-only origin/main`. `git status -sb` must show `## main...origin/main`, `git log -1 --oneline` must show `a198635` or a later commit, and `grep -c copy_command ape_ui/station_data.py` must print a number above 0. If any of these fails: `git switch ape-discard`, restart APE, and stop (blocked).
+4. Restart APE (`ape_ui/run.sh`, with its full path). `station.json` is git-ignored and stays as it is. Reload the page (Ctrl+Shift+R) and check: card 3 shows *Transfer new demos* and a *Discard* button per demo, and the *Arena pose* dropdown lists *mixed*. No recording is needed.
+5. If APE does not start or behaves differently from before: `git switch ape-discard`, restart APE, and report what happened.
+Report back in `ROBOT_PC_STATE.md`:
+- the branch and commit before step 3, and the commit after it;
+- the result of the checks in step 4;
+- in the Setup table: APE's checkout is on `main`, and reports are committed from `~/rwr_system_main` on branch `robot-pc-state` with `git push origin HEAD:main`;
+- 2026-11-26-05 can be listed as done (merged into `main`), unless the team saw a problem with it;
+- anything blocked, and why.
