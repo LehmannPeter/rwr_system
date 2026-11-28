@@ -2,7 +2,7 @@
 
 Written only by the Claude Code session on the Robot PC. Replace the placeholders the first time; afterwards keep every section current. Rules: `handoff/README.md`.
 
-Last updated: 2026-11-26
+Last updated: 2026-11-28
 
 ## Setup
 
@@ -10,7 +10,7 @@ Last updated: 2026-11-26
 |---|---|
 | OS, GPU, free disk | Ubuntu 24.04.3 LTS (kernel 7.0.0-43); NVIDIA GeForce RTX 5060 Laptop GPU, 8 GB; 192 GB free of 937 GB (2026-11-26) |
 | ROS workspace path | `~/rwr_humble_ws` (pixi, ROS 2 Humble, Python 3.12). `src/rwr_system` is a symlink to `~/Projects/rwr_system`. The teleop and recordings are normally started from the `ape_ui` web app (since 2026-11-21 in this repo: `~/Projects/rwr_system/ape_ui`; the robot's address is in the git-ignored `ape_ui/static/local/station.json`), which runs ROS in domain 7 with CycloneDDS |
-| `rwr_system` commit, branch, uncommitted changes | Since 2026-11-26 evening: APE's checkout `~/Projects/rwr_system` is on branch `ape-discard` (`32f82f5`, contains `ape-background`), for instruction 2026-11-26-05; not yet in `main`. Before: `ape-background` `f504327`. Reports are committed from a worktree of `main` at `~/rwr_system_main`. Nothing uncommitted |
+| `rwr_system` commit, branch, uncommitted changes | Since 2026-11-28: APE's checkout `~/Projects/rwr_system` is on `main` again (`3510c25`: `origin/main` `9141908` plus a merge of the rest of `ape-discard`, i.e. the inference-log deletion `7479b9f`). Before: `ape-discard` `5733e0e` (2026-11-26 evening: `32f82f5`). Reports are committed from the worktree `~/rwr_system_main` on branch `robot-pc-state` (tracks `origin/main`) with `git push origin HEAD:main`. Nothing uncommitted |
 | `rwr_il` commit, importable in the ROS environment (yes/no) | Since 2026-11-26: branch `training-levers` (tracks `origin`; `git switch training-levers` alone fails because `origin` and `upstream` both have it), `6e5dc6e` since the evening of 2026-11-26 (Darwin and Dirac were trained with `3cb3c8a`; the newer commits change training defaults and merge-manifest, not `srl_il/export`). Yes, `srl_il.export.policy` is imported from `~/Projects/rwr_il` (editable install). Its changes against `main` are in training, datasets and scripts only, not in `srl_il/export` |
 | Folder where recordings are stored | Since 2026-11-21: `~/rwr_humble_ws/data/raw/<session>/`, processed in `data/processed/<session>_10hz/`, per-episode labels in `data/manifest.csv`, dataset versions in `data/datasets/<version>/` (set by `ape_ui`; tool: `rwr_il/scripts/rwr_data.py`, described in `rwr_il/CLAUDE.md`). Session names: `s<nn>_<date>_<operator>` |
 | Camera IDs match `cube_sorting_task.yaml` (yes/no, checked when) | yes: both MXIDs in the config (front_view, wrist_view) were the devices the OAK-D node opened on 2026-11-21 |
@@ -108,6 +108,7 @@ Changed during this instruction, at the person's request (committed `e946c06` on
 - Pulled later the same day: `5bb3d87` (archive-only transfer, after-transfer trigger). `station.json` already has `archive_transfer_processed: false`; `archive_after_transfer` is not set, so nothing is started on the Training machine after a transfer.
 - 2026-11-28 (the person's decision): **all inference logs deleted.** `~/rwr_humble_ws/inference_logs/` (55 files, 114 GB / 107 GiB, policy starts of 2026-11-21 to 2026-11-26) emptied; disk went from 34 GB to 140 GB free. Before that, 40 of the 55 files belonged to evaluated runs that were verified on the Training machine with their `policy_log.h5` and videos (102 GB). The other 15 (12 GB: all of `20261121-180315_s01_v1_act-checkpoint_100/` and single preview or short starts of Ampere, Avogadro, Bernoulli, Bohr, Boltzmann, Born, Carnot, Darwin, Dirac) belonged to no evaluated run and existed nowhere else; the person asked for them to be deleted too. What is gone in every case is the network's per-step input images.
 - 2026-11-28: *Upload to the Training machine* now **deletes a run's full inference log from this PC** after the run is verified there (every file the same, `policy_log.h5` included), if `policy_log.h5` has the same step count as the log and the log is inside `inference_logs/`. Logs that no run names (preview starts) are kept. `--keep-inference-logs` turns it off for a manual `eval_upload.py` run. Each deletion is recorded in `data/eval/.upload_status.json` (`inference_log_deleted`) and listed in the job log. Code: `ape_ui/eval_upload.py` (+ README, server.py docstring, `tests/test_eval_upload.py`: ALL PASSED, local stand-in for the Training machine). Committed `7479b9f` on branch `ape-discard` (pushed); not yet tried against the Training machine. Needs an APE restart (APE was not running).
+- 2026-11-28 (instructions 2026-11-28-01 and -02, at the person's request): `~/rwr_system_main` clean, switched to new branch `robot-pc-state` tracking `origin/main`. APE's checkout: clean on `ape-discard` `5733e0e`; `git switch main && git merge --ff-only origin/main` (`9141908`, contains `a198635`), then `ape-discard` merged into `main` (`3510c25`, no conflicts) because its last three commits (inference-log deletion) were not in `a198635`. `copy_command` found in `ape_ui/station_data.py`. `tests/test_eval_upload.py`: ALL PASSED. APE was not running, so step 4 (restart and page checks: *Transfer new demos*, *Discard*, *mixed*) is not done yet.
 
 ## Handled instructions
 
@@ -119,4 +120,6 @@ Changed during this instruction, at the person's request (committed `e946c06` on
 | 2026-11-26-02 | done by hand | 2026-11-26 | done at the station by the team, not by this session (`archive_transfer_processed` was already false; `archive_after_transfer` set, see Open problems) |
 | 2026-11-26-03 | done by hand | 2026-11-26 | done at the station by the team, not by this session |
 | 2026-11-26-04 | done by hand | 2026-11-26 | section 9 done at the station by the team on `ape-background` `f504327` |
-| 2026-11-26-05 | in progress (tested by hand) | 2026-11-26 | on `ape-discard` `32f82f5`, APE restarted; section 10 not run as a checklist, the team tests the branch by hand in its sessions; no results recorded yet |
+| 2026-11-26-05 | done (merged into `main`) | 2026-11-28 | tested by hand by the team on `ape-discard`; merged into `main` (`a198635`, rest in `3510c25`) |
+| 2026-11-28-01 | done except page check | 2026-11-28 | `ape-discard` (with *mixed*) now in `main` `3510c25`; APE not running, dropdown not checked yet |
+| 2026-11-28-02 | done except step 4 | 2026-11-28 | steps 2–3 done: reports on `robot-pc-state`, APE checkout on `main` `3510c25` (before: `ape-discard` `5733e0e`); APE not running, so no restart or page check yet |
