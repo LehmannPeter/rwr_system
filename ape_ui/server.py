@@ -41,6 +41,7 @@ from policy_checks import Policies, PolicyError
 from eval_trials import EvalError, EvalTrials, LiveTracker
 import eval_upload
 from background import Background
+from target import Target, TargetError, update_settings
 WORKSPACE = Path(os.environ.get("RWR_WS", Path.home() / "rwr_humble_ws"))
 DATA = WORKSPACE / "data"  # raw/<session>/, processed/<session>_10hz/, datasets/<version>/, manifest.csv
 RAW = DATA / "raw"
@@ -548,6 +549,7 @@ class RosMonitor:
         self._clients = {}
         self._srv_types = {}
         self._policy_pub = None
+        self._task_pub = None
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
@@ -703,6 +705,9 @@ class RosMonitor:
             node.create_subscription(Float32MultiArray, "/policy_inference/timing", on_policy_timing, 50)
             self._String = String
             self._policy_pub = node.create_publisher(String, POLICY_COMMAND_TOPIC, 10)
+            # target-colour command (bonus subtask): only published while the Target panel is on
+            self._task_pub = node.create_publisher(String, target.topic, 10)
+            node.create_timer(0.2, self.publish_target)
             from rclpy.qos import QoSProfile, ReliabilityPolicy
             from sensor_msgs.msg import Image
             image_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -807,6 +812,14 @@ class RosMonitor:
         msg = self._String()
         msg.data = text
         self._policy_pub.publish(msg)
+
+    def publish_target(self):
+        """Publish the Target panel's command (5 times per second and after every change); nothing while it is off."""
+        text = target.message()
+        if text and self._task_pub is not None:
+            msg = self._String()
+            msg.data = text
+            self._task_pub.publish(msg)
 
     def policy_timing(self, window=10.0, since=None):
         """How long the policy's steps took over the last `window` seconds, and since `since` (when the policy was started).
@@ -914,11 +927,7 @@ class Operate:
         if value == "start" and not self.start_pose()["saved"]:
             raise ControlError("No custom pose is saved yet. Set one first.")
         self.after_stop = value
-        try:
-            SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            SETTINGS_FILE.write_text(json.dumps({"after_stop": value}, indent=2))
-        except OSError:
-            pass
+        update_settings(SETTINGS_FILE, after_stop=value)   # merged: the Target panel keeps its settings there too
         return ""
 
     def reset(self, dataset=None):
@@ -996,6 +1005,11 @@ class Operate:
             raise ControlError("Save or discard the previous demo first." if self.rec == "review" else f"The logger is {self.rec}.")
         if record and not monitor.ready("rec_start"):
             raise ControlError("The logger is not running, so nothing can be recorded.")
+        if record:
+            try:
+                target.check_can_record()
+            except TargetError as exc:
+                raise ControlError(str(exc))
         if monitor.moving:
             raise ControlError("The arm is still moving to a pose. Wait, or stop the move first.")
         if mover.running and not (teleop.running or recording.running):
@@ -1217,6 +1231,10 @@ class Operate:
         with self._lock:
             if self.rec != "idle":
                 raise ControlError("Save or discard the previous demo first." if self.rec == "review" else f"The logger is {self.rec}.")
+            try:
+                target.check_can_record()
+            except TargetError as exc:
+                raise ControlError(str(exc))
             self.rec_starting = True   # background encoding holds from here, before the logger starts
             try:
                 if not os.environ.get("APE_ENCODE_WHILE_RECORDING") == "1":
@@ -1225,6 +1243,7 @@ class Operate:
                 if not ok:
                     raise ControlError("The logger refused to start (it may still be saving).")
                 self.rec, self.rec_started, self.rec_duration, self.message = "recording", time.time(), None, ""
+                target.recording_started(self.rec_started)
             finally:
                 self.rec_starting = False
         return ""
@@ -1236,6 +1255,7 @@ class Operate:
                 raise ControlError("No recording is running.")
             ok, _ = monitor.call("rec_stop")
             self.rec_duration = time.time() - self.rec_started
+            target.recording_stopped()
             self.rec = "review" if ok else "idle"
         note = "" if ok else "The logger reported no active recording."
         go = self.after_stop if self.after_stop in ("center", "start") else None
@@ -1272,6 +1292,7 @@ class Operate:
             if self.rec != "review":
                 raise ControlError("There is no stopped demo to discard.")
             self.rec, self.message = "idle", "Demo discarded."
+        target.demo_finished()
         bg.wake()
         return ""
 
@@ -1295,6 +1316,8 @@ class Operate:
                             "glove_direction_yaw_deg": self.coil_yaw(),
                             "end_effector_parameters": getattr(monitor, "ee_params", None),
                         }
+                        if target.meta() is not None:
+                            extra["task_command"] = target.meta()   # the Target panel's changes during this demo
                         problem = " ".join(p for p in (problem, station.write_meta(self.dataset, self.last_saved, labels or {}, extra)) if p)
                     if problem:
                         self.message += " " + problem
@@ -1304,6 +1327,7 @@ class Operate:
             except ControlError as exc:
                 self.message = f"Saving failed: {exc}"
             self.rec = "idle"
+            target.demo_finished()
 
         threading.Thread(target=work, daemon=True).start()
         return ""
@@ -1322,6 +1346,8 @@ class Operate:
         logger = monitor.ready("rec_start") if monitor else False
         if not logger and self.rec in ("recording", "review"):
             self.rec, self.message = "idle", "The recording launch stopped; the unsaved demo is lost."
+            target.recording_stopped()
+            target.demo_finished()
         policy = bool(monitor and monitor.policy_running)
         return {
             # a live policy also sends arm commands: that is not teleop
@@ -1345,10 +1371,13 @@ class Operate:
             "near_limit": [{"joint": j, "margin": round(m, 1)} for j, m in self.joints_near_limit(12.0)],
             "moving": monitor.move_what if monitor and monitor.moving else "",
             "move_left": max(0.0, monitor.move_until - time.time()) if monitor else 0.0,
+            "target": target.info(),
         }
 
 
 operate = Operate()
+target = Target(SETTINGS_FILE)   # Target panel: the target-colour command of the bonus subtask
+target.on_change = lambda: monitor and monitor.publish_target()
 nuc = NucSession()
 teleop = PtyProcess("teleop")
 recording = PtyProcess("recording")
@@ -1453,7 +1482,7 @@ def status():
         "disk_free_gb": round(usage.free / 1e9, 1),
         "datasets_dir": str(RAW),
         "hf_repo": station.hf_repo(),
-        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard"],
+        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "target"],
         "background": bg.info(),
         "eval": {**evals.info(), "live": live.info()},
         "time": time.time(),
@@ -1550,6 +1579,11 @@ def _relax_after_policy():
         operate._torque(False)
 
 
+def policy_uses_target(run):
+    """True if the run was trained with task_command.enabled (rwr_il)."""
+    return bool(next((r for r in policies.list_runs() if r["name"] == run), {}).get("task_command"))
+
+
 def policy_command(action, override=False):
     """Start, stop or reset the loaded policy, or move the arm to the center pose.
     Every live start is recorded as an evaluation run (card 5) until the policy stops."""
@@ -1572,6 +1606,9 @@ def policy_command(action, override=False):
         raise ControlError("The arm is still moving to a pose. Wait, or stop the move first.")
     if inference.policy_on:
         raise ControlError("The policy is already running." if action == "start" else "Stop the policy first.")
+    if action == "start" and policy_uses_target(inference.run) and not target.message():
+        raise ControlError("This policy was trained with the target-colour command. Switch the Target panel on "
+                           "(Operate card) and set a target first; without it the policy does not move.")
     if action == "reset":
         monitor.policy_command("reset")
         return "Policy state reset."
@@ -1736,6 +1773,7 @@ def _eval_meta(failed=()):
     return {
         "run": inference.run, "ckpt": inference.ckpt, "algo": info.get("algo", ""), "dataset": info.get("dataset", ""),
         "note": "", "failed_checks": list(failed), "rwr_system_commit": _git_commit(),
+        "target_at_start": target.message(),
         "station": {"end_effector_parameters": getattr(monitor, "ee_params", None), "calibration": station.calibration(),
                     "center_yaw_deg": operate.center_yaw(), "hand_temp_start": monitor.tele.get("hand_temp") if monitor else None},
     }
@@ -1929,6 +1967,31 @@ async def control(action: str, request: Request):
     except ControlError as exc:
         raise HTTPException(409, str(exc))
     return {"note": note or "", "operate": operate.info()}
+
+
+@app.post("/api/target/{action}")
+async def target_control(action: str, request: Request):
+    """Target panel: on, mode, present, set, next."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    hand = body.get("hand_closed")
+    hand = float(hand) if isinstance(hand, (int, float)) else None
+    actions = {
+        "on": lambda: target.set_enabled(bool(body.get("on")), recording=operate.rec == "recording"),
+        "mode": lambda: target.set_mode(body.get("value")),
+        "present": lambda: target.set_present(body.get("colours") if isinstance(body.get("colours"), list) else []),
+        "set": lambda: target.set(body.get("colour"), hand),
+        "next": lambda: target.next(hand),
+    }
+    if action not in actions:
+        raise HTTPException(404)
+    try:
+        note = actions[action]()
+    except TargetError as exc:
+        raise HTTPException(409, str(exc))
+    return {"note": note or "", "target": target.info()}
 
 
 @app.get("/api/live")

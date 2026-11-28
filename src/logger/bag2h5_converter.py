@@ -107,9 +107,11 @@ def convert_to_h5(input_bag_path: str, output_h5_path: str):
                     print(f"Unsupported image encoding for topic '{topic_name}': {msg.encoding}")
             
             elif isinstance(msg, String):
-                # For String, save the string data
-                h5_file[topic_name].create_dataset("description", data=msg.data)
-                
+                # One text per message, under its receive time like every other stream (the target-colour
+                # command of the bonus subtask changes during a recording). Bags from before 2026-11-28 had a
+                # single "description" dataset instead, which failed on the second message.
+                h5_file[topic_name].create_dataset(f"{timestamp}", data=msg.data)
+
 
             else:
                 print(f"Message type for topic '{topic_name}' not supported for conversion.")

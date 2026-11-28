@@ -14,6 +14,9 @@ topics_and_types:
   # Franka robot state: saved as /right/arm/joint_position (7 angles, rad) and
   # /right/arm/joint_torque (7 torques, Nm), see FRANKA_STATE_FIELDS in bag2h5_converter.py.
   /paco/franka_robot_state_broadcaster/robot_state: franka_msgs.msg.FrankaState
+  # Target-colour command of the bonus subtask (2.3), published by APE while its Target panel is on (plain
+  # text such as "blue", about 5 times per second). Absent from recordings made with the panel off.
+  /task_description: std_msgs.msg.String
 
 # Topics that are recorded at most this often (Hz); faster messages are dropped.
 max_rate_hz:
@@ -38,3 +41,9 @@ keys_and_topics:
   '{0}/actions_hand':
     dtype: std_msgs.msg.Float32MultiArray
     topic: /(.*)/hand/policy_output
+  # The command as a one-hot vector per frame (order: red, blue, yellow; src/common/task_command.py), holding
+  # the last command received before each frame. Only written when the recording has the topic.
+  observations/task_onehot:
+    dtype: std_msgs.msg.String
+    topic: /task_description
+    encode: colour_onehot
