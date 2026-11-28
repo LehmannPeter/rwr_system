@@ -252,8 +252,24 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      helper does (the arena is taken from the last 30 s only), the demos give the same numbers
      and times, except one 3 minute demo: 19 instead of 20. In that demo the robot pushed the
      arena about 3 cm aside during the run. Not known: how often a failed attempt of a policy
-     is counted by mistake (the demos hold almost no failures), blue and yellow cubes,
-     daylight. A cube put on another surface is simply not counted.
+     is counted by mistake (the demos hold almost no failures), daylight. A cube put on another
+     surface is simply not counted.
+     **Blue and yellow (2026-11-28).** The first rule missed about a third of them: a blue cube
+     is hidden by the arm at the far surface and rolls back slowly, a yellow cube stays in front
+     of the hand and its shaded sides were below the old colour threshold. Added: two more ways
+     of "reaching the surface" (hidden on the way and out again near it; carried close to it
+     while still seen), a slower slide, a wider yellow threshold. Checked on the videos on the
+     Robot PC: of the single-relocation demos of s11 to s16, 20 of 20 usable blue ones give one
+     placement (one gives 2: the cube lay at the blue edge at the start) and 22 of 22 usable
+     yellow ones; 4 demos cannot be used (they end before the release, the cube is barely seen,
+     or the file is broken). The 20 red demos of `s01_v1` still give one each. In the policy
+     runs of 2026-11-28 the rule finds 9 placements the old one missed (red ones too); each was
+     looked at in the video: 8 are placements, one (Hawking `20261128-162932`, 99.4 s) is a cube
+     dropped at the edge of the red surface that rolled back, a matter of judgement. Counted the
+     live way, the same videos give the same numbers except for a placement in the first
+     seconds of some runs (the arena is not known well yet) and the yellow run of Hamilton
+     (0 instead of 1). Not handled: a run in which the cube colour is swapped or the arena is
+     turned (Heisenberg `20261128-164510`): one colour and, after the run, one arena per run.
    - *Measured automatically* (arm and hand motionless for 5 s or more, number of hand closings,
      arm path) is read from the signals by fixed rules in `eval_trials.py`, for information.
    - A live policy started outside the page (`ros2 topic pub`) is recorded as well, without its
