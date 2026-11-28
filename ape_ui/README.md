@@ -228,9 +228,12 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      mask in every step), gzip-compressed, one array per key over all steps. About 1 to 5 MB per
      minute, depending on the chunk length (estimated with rwr_il's ensembling code and made-up
      chunks; not yet made from a real log). The node's own log in `inference_logs/` (about
-     1.4 GB per minute, nearly all of it the images) is not changed, not sent and not deleted;
-     once a run has its `policy_log.h5`, only the network's input images are left that are
-     nowhere else. A run whose inference log is gone is uploaded without `policy_log.h5`.
+     1.4 GB per minute, nearly all of it the images) is not sent. Since 2026-11-28 the upload
+     **deletes it from this PC** once the run is verified on the Training machine with its
+     `policy_log.h5` (same step count as the log); only the network's input images are lost.
+     Logs that no evaluated run names (preview starts) are never touched. To keep the logs, run
+     `eval_upload.py` by hand with `--keep-inference-logs`. A run whose inference log is gone is
+     uploaded without `policy_log.h5`.
    - *Evaluated runs* lists each run with its time, cubes placed, cubes placed in the first 3:00
      (what the course counts; for runs of 3:00 or more) and the seconds per cube.
    - *Open* shows one run: the times of the placements counted, the two videos to check them, −

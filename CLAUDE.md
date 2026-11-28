@@ -160,7 +160,7 @@ Images are sampled by nearest timestamp; poses are interpolated linearly with sl
 - Actions are published on `/policy_inference/actions_arm` and `/policy_inference/actions_hand` always, and relayed to the real controllers unless `preview:=true`. Use preview first with a new checkpoint.
 - Commands on `/model_inference_command`: `start`, `stop`, `reset`, `init_arm`, `quit`.
 - `init_arm` only works with `allow_arm_init:=true` and `arm_init_pose:=[x,y,z,qx,qy,qz,qw]` (unit quaternion, `world` frame). It moves at most 2 mm and 0.015 rad per step and times out after 90 s.
-- Every run is logged to `inference_logs/<run>-<ckpt>/<time>.hdf5`, relative to the launch directory.
+- Every run is logged to `inference_logs/<run>-<ckpt>/<time>.hdf5`, relative to the launch directory. The logs hold every step's input images (about 1.4 GB per minute). Since 2026-11-28 APE's *Upload to the Training machine* (`ape_ui/eval_upload.py`) deletes a run's log once the run is verified there with its `policy_log.h5` (the log without images); preview starts are not deleted.
 - The chunk-to-action strategy (temporal ensembling and its parameters) lives in the training config saved next to the checkpoint, under `algo_cfg.policy_cfg.policy_aggregator_cfg`. Editing that `config.yaml` on the Robot PC changes it without retraining.
 
 ## Known gaps and traps

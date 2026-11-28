@@ -15,7 +15,7 @@ What is sent, and how:
   run shows up as "different on the Training machine";
 - trial.json (notes and corrected counts can change after a run) and trials.csv are replaced there whenever they
   differ: this PC is where runs are corrected, so its copy wins.
-Nothing is deleted on either machine.
+Nothing is deleted on the Training machine, and on this PC only the inference node's full logs (below).
 
 The videos are not compressed again: APE encodes them while the run is recorded, with the video settings of the
 demo archive (eval_trials.VIDEO_ARGS), so there are no raw images to compress, unlike the demos (encode_archive.py).
@@ -24,7 +24,14 @@ policy_log.h5: before sending, each run gets a small copy of the inference node'
 (trial.json "inference_log", a path under --log-root): the published actions, the debug data (the action chunk the
 model predicted, raw and translated, and the temporal-ensembling buffer with its mask) and the non-image observations
 of every step, gzip-compressed. The images the network was given (nearly all of the log's size) are left out.
-The node's own log is neither changed nor deleted nor sent. A run whose log is gone is sent without policy_log.h5.
+The node's own log is not sent. A run whose log is gone is sent without policy_log.h5.
+
+Deleting the node's full log (since 2026-11-28, the person's decision; --keep-inference-logs turns it off): after the
+checksum comparison, the inference log of a run is deleted from this PC when all of these hold: every file of the run,
+policy_log.h5 included, is the same on the Training machine; policy_log.h5 has as many steps as the log; and the log
+is inside <log-root>/inference_logs/. Only the network's input images are lost with it (the videos and
+policy_log.h5 keep the rest). Logs no evaluated run names (preview starts, starts before APE kept runs) are never
+touched. An emptied <run>-<ckpt> folder is removed too.
     eval_upload.py --data DATA --log-root WS --policy-logs-only     only write the missing policy_log.h5 files
 
 Result per run: <DATA>/eval/.upload_status.json (APE shows it in the list of runs; never sent).
@@ -196,6 +203,47 @@ def write_policy_logs(folder, runs, log_root):
         print(f"{POLICY_LOG}: {made} written" + (f"; {missing} run(s) have no inference log on this PC and are sent without it" if missing else ""), flush=True)
 
 
+def log_steps(path):
+    """Number of policy steps in an inference node log (step_<i> groups), or in policy_log.h5 (its "steps" attribute)."""
+    import h5py
+    with h5py.File(path, "r") as f:
+        if "steps" in f.attrs:
+            return int(f.attrs["steps"])
+        return sum(1 for k in f if k.startswith("step_") and k[5:].isdigit())
+
+
+def delete_inference_log(folder, rel, log_root):
+    """Delete the inference node's full log of the verified run <folder>/<rel> if it is safe (see the module doc).
+    Returns (deleted path or None, reason it was kept or "")."""
+    try:
+        name = json.loads((Path(folder) / rel / "trial.json").read_text()).get("inference_log") or ""
+    except Exception:
+        return None, "trial.json not readable"
+    if not name:
+        return None, ""
+    logs = (Path(log_root).expanduser() / "inference_logs").resolve()
+    source = (Path(name) if os.path.isabs(name) else Path(log_root).expanduser() / name).resolve()
+    if not source.is_file():
+        return None, ""   # already gone
+    if logs not in source.parents:
+        return None, f"{source} is not inside {logs}"
+    pl = Path(folder) / rel / POLICY_LOG
+    if not pl.is_file():
+        return None, f"no {POLICY_LOG}"
+    try:
+        n_log, n_pl = log_steps(source), log_steps(pl)
+    except Exception as exc:   # e.g. the node still writes it
+        return None, f"could not read the logs ({type(exc).__name__}: {exc})"
+    if n_log != n_pl:
+        return None, f"{POLICY_LOG} has {n_pl} steps, the inference log {n_log}"
+    source.unlink()
+    try:
+        source.parent.rmdir()   # only if empty
+    except OSError:
+        pass
+    return source, ""
+
+
 class Upload:
     def __init__(self, args):
         self.args = args
@@ -265,20 +313,42 @@ class Upload:
         status = read_status(self.eval)
         status.update(dest=self.dest, checked_at=now())
         ok_runs = 0
+        deleted, freed = [], 0
         for tid, rel in runs.items():
             if bad is None:
                 continue   # could not compare: keep what was known before
             problems = sorted(Path(n).name for n in files[tid] if n in bad)
-            status.setdefault("runs", {})[tid] = {"ok": not problems, "at": now(), "folder": rel, "json_mtime": mtimes[tid],
-                                                  "problems": [f"{p} missing or different on the Training machine" for p in problems]}
+            prev = status.setdefault("runs", {}).get(tid, {})
+            entry = {"ok": not problems, "at": now(), "folder": rel, "json_mtime": mtimes[tid],
+                     "problems": [f"{p} missing or different on the Training machine" for p in problems]}
+            if prev.get("inference_log_deleted"):
+                entry["inference_log_deleted"] = prev["inference_log_deleted"]
             ok_runs += not problems
             if problems:
                 print(f"NOT verified: {rel}: " + ", ".join(problems) + " missing or different on the Training machine", flush=True)
+            elif self.args.log_root and not self.args.keep_inference_logs and f"{rel}/{POLICY_LOG}" in files[tid]:
+                size = 0
+                try:
+                    name = json.loads((self.eval / rel / "trial.json").read_text()).get("inference_log") or ""
+                    src = Path(name) if os.path.isabs(name) else Path(self.args.log_root).expanduser() / name
+                    size = src.stat().st_size if name and src.is_file() else 0
+                except Exception:
+                    pass
+                path, why = delete_inference_log(self.eval, rel, self.args.log_root)
+                if path:
+                    entry["inference_log_deleted"] = {"path": str(path), "at": now(), "bytes": size}
+                    deleted.append(str(path)); freed += size
+                elif why:
+                    print(f"Inference log kept: {rel}: {why}", flush=True)
+            status["runs"][tid] = entry
         tmp = self.eval / (STATUS_FILE + ".tmp")
         tmp.write_text(json.dumps(status, indent=1))
         tmp.replace(self.eval / STATUS_FILE)
         if bad is not None:
             print(f"Verified on the Training machine: {ok_runs} of {len(runs)} run(s).", flush=True)
+            if deleted:
+                print(f"Deleted {len(deleted)} full inference log(s) of verified runs from this PC ({freed / 1e9:.1f} GB): "
+                      + ", ".join(Path(d).parent.name + "/" + Path(d).name for d in deleted), flush=True)
             code = code or (0 if ok_runs == len(runs) else 1)
         return code or (1 if old else 0)
 
@@ -296,6 +366,8 @@ def main(argv=None):
                    help="rsync binary on the Training machine, e.g. ~/.local/rsync/rsync")
     p.add_argument("--log-root", default="", help="folder the policy launch was started in (holds inference_logs/): "
                    "each run gets policy_log.h5, the node's log without the images. Empty: no policy_log.h5 is made")
+    p.add_argument("--keep-inference-logs", action="store_true",
+                   help="do not delete the inference node's full log of a run once the run is verified on the Training machine")
     p.add_argument("--policy-logs-only", action="store_true", help="write the missing policy_log.h5 files and send nothing")
     args = p.parse_args(argv)
     job = Upload(args)
