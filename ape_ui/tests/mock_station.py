@@ -69,8 +69,19 @@ def tick():
     p = PoseStamped(); p.pose.position.x = 0.10 if os.path.exists(OUT + "/moved") else 0.0; p.pose.position.z = (time.time() % 1) * 1e-4; p.pose.orientation.w = 1.0; glove.publish(p)
     if st["follow"]: hand.publish(Float32MultiArray(data=[0.0] * 17))
 
+# End-effector settings as the real robot reports them. MOCK_FRANKA: "standard" (default), "offset" (10.34 cm set in Desk,
+# as on 2026-11-28), "mass" (another hand mass, which only Desk can change). The parameter services change them as libfranka does.
+EYE = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+ee = {"f_t_ne": list(EYE), "ne_t_ee": list(EYE), "ee_t_k": list(EYE), "m_ee": 1.33, "m_load": 0.0, "mode": int(os.environ.get("MOCK_MODE", "2"))}
+if os.environ.get("MOCK_FRANKA") == "offset": ee["f_t_ne"][14] = 0.1034; ee["m_load"] = 0.2
+if os.environ.get("MOCK_FRANKA") == "mass": ee["m_ee"] = 0.73
 def slow():
-    m = FrankaState(); m.robot_mode = int(os.environ.get("MOCK_MODE", "2")); m.control_command_success_rate = 1.0; fs.publish(m)
+    if os.path.exists(OUT + "/mode"): ee["mode"] = int(open(OUT + "/mode").read() or 2)   # a test presses the stop button
+    m = FrankaState(); m.robot_mode = ee["mode"]; m.control_command_success_rate = 1.0
+    m.m_ee, m.f_x_cee, m.i_ee, m.m_load = ee["m_ee"], [0.02, -0.02, 0.05], [0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001], ee["m_load"]
+    A, B = np.array(ee["f_t_ne"]).reshape(4, 4).T, np.array(ee["ne_t_ee"]).reshape(4, 4).T
+    m.f_t_ne, m.ne_t_ee, m.ee_t_k, m.f_t_ee = ee["f_t_ne"], ee["ne_t_ee"], ee["ee_t_k"], [float(v) for v in (A @ B).T.reshape(16)]
+    fs.publish(m)
     json.dump({"cmd": st["cmd"], "log": st["log"]}, open(OUT + "/mock_state.json", "w"))
 
 n.create_timer(0.02, tick); n.create_timer(0.1, slow)
@@ -81,6 +92,7 @@ n.create_subscription(PoseStamped, "/right/arm/end_effector_pose_cmd", on_cmd, 1
 paco = None
 if os.environ.get("MOCK_CONTROLLER_LISTENS") == "1":   # APE counts listeners in the /paco namespace as "the controller is listening"
     paco = rclpy.create_node("mock_controller", namespace="/paco"); paco.create_subscription(PoseStamped, "/right/arm/end_effector_pose_cmd", lambda m: None, 10)
+    paco.declare_parameter("stiffness", [600.0, 30.0])   # read by APE's controller snapshot
 
 def setb(name):
     def cb(req, res):
@@ -105,6 +117,18 @@ if os.environ.get("MOCK_POLICY_STATION") != "1":   # a policy launch has the han
     n.create_service(SetBool, "/right/retargeter/set_enabled", setb("follow"), callback_group=g)
     for k in ("start", "stop", "save"):
         n.create_service(Trigger, f"/demo_logger/{k}_recording", trig(k), callback_group=g)
+from franka_msgs.srv import SetLoad, SetStiffnessFrame, SetTCPFrame
+def franka_param(name):
+    def cb(req, res):
+        st["log"].append(name)
+        if os.environ.get("MOCK_FRANKA_REFUSE") == "1": res.success = False; res.error = "refused by the mock"; return res
+        if name == "set_tcp_frame": ee["ne_t_ee"] = [float(v) for v in req.transformation]
+        if name == "set_stiffness_frame": ee["ee_t_k"] = [float(v) for v in req.transformation]
+        if name == "set_load": ee["m_load"] = float(req.mass)
+        res.success = True; return res
+    return cb
+for name, kind in (("set_tcp_frame", SetTCPFrame), ("set_stiffness_frame", SetStiffnessFrame), ("set_load", SetLoad)):
+    n.create_service(kind, f"/paco/right_param_service_server/{name}", franka_param(name), callback_group=g)
 ex = MultiThreadedExecutor(4); ex.add_node(n)
 if paco: ex.add_node(paco)
 ex.spin()

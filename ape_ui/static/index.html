@@ -142,11 +142,26 @@ input[type=range] { width: 100%; }
 .player img { width: 100%; border-radius: 8px; background: var(--term); display: block; aspect-ratio: 632 / 270; object-fit: contain; }
 .toast.info { background: var(--ink); color: var(--bg); }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--bad); color: #fff; padding: 10px 16px; border-radius: 8px; max-width: 90vw; display: none; z-index: 10; }
+/* Franka end-effector settings differ from franka_standard.json: must not be overlooked (2026-11-28) */
+.fc-alarm { display: none; background: #b3261e; color: #fff; padding: 16px 20px; border-bottom: 4px solid #6e130e; }
+.fc-alarm h2 { margin: 0 0 6px; font-size: 24px; color: #fff; }
+.fc-alarm table { border-collapse: collapse; margin: 8px 0; }
+.fc-alarm td, .fc-alarm th { padding: 2px 16px 2px 0; text-align: left; font-size: 15px; }
+.fc-alarm button { font-size: 16px; font-weight: 700; padding: 8px 16px; background: #fff; color: #b3261e; border: 0; border-radius: 6px; cursor: pointer; }
+.fc-alarm button:disabled { opacity: .6; cursor: default; }
+.fc-alarm a { color: #fff; }
 .offline { display: none; background: var(--bad-bg); color: var(--bad); padding: 8px 20px; font-weight: 600; }
 </style>
 </head>
 <body>
 <div class="offline" id="offline">The dashboard server is not answering. Start it again in a terminal.</div>
+<div class="fc-alarm" id="fc-alarm" role="alert">
+  <h2>⚠ Franka end-effector settings are NOT the standard ones</h2>
+  <div>Demos and policies assume the standard values. With other values the arm reports a different hand pose: do not record and do not run a policy.</div>
+  <table id="fc-table"></table>
+  <div id="fc-how"></div>
+  <div style="margin-top:10px"><button id="fc-set">Set standard values</button></div>
+</div>
 <header>
   <h1>APE UI · Cube Sorting</h1>
   <span class="pill" id="hdr-robot">Robot: no data</span>
@@ -1228,8 +1243,32 @@ function renderExtras(s) {
     $('node-list').textContent = (ck.nodes || []).join(', ') || 'none';
   }
 }
+function renderFrankaConfig(s) {   // absent with a server from before 2026-11-28: the box stays hidden
+  const fc = s.ros && s.ros.franka_config, bad = !!(fc && fc.state === 'bad');
+  $('fc-alarm').style.display = bad ? 'block' : 'none';
+  if (!bad) return;
+  $('fc-table').innerHTML = '<tr><th>Setting</th><th>Standard</th><th>On the robot now</th></tr>' +
+    fc.differences.map(d => `<tr><td>${esc(d.label)}</td><td>${esc(d.standard)}</td><td><b>${esc(d.now)}</b></td></tr>`).join('');
+  const stopped = !!(s.ros.robot && ['user_stopped', 'idle'].includes(s.ros.robot.mode));
+  let how = '';
+  if (fc.can_set) how += stopped ? 'The arm is stopped: press <b>Set standard values</b>, then release the black stop button and press <b>Restart controller</b>.'
+    : 'To correct it from here: stop the launch, <b>press the black stop button</b>, then press <b>Set standard values</b>. Afterwards release the button and press <b>Restart controller</b>.';
+  if (fc.desk_only && fc.desk_only.length) how += (how ? '<br>' : '') + 'Can only be set in <a href="' + esc($('desk-link').href || '#') + '" target="_blank" rel="noopener">Franka Desk</a> (Settings, End effector): ' + esc(fc.desk_only.join(', ')) + '.';
+  $('fc-how').innerHTML = how;
+  $('fc-set').hidden = !fc.can_set;
+  $('fc-set').disabled = !stopped || !!renderFrankaConfig.busy;
+  $('fc-set').title = stopped ? '' : 'Press the black stop button first';
+}
+$('fc-set').onclick = async () => {
+  renderFrankaConfig.busy = true; $('fc-set').disabled = true;
+  const r = await post('/api/franka/standard');
+  renderFrankaConfig.busy = false;
+  if (r && r.note) toast(r.note, true);
+};
+
 function render(s) {
   $('offline').style.display = 'none';
+  try { renderFrankaConfig(s); } catch (e) { console.error('franka settings box', e); }
   renderOperate(s); renderExtras(s);
   try { renderEval(s); delete document.body.dataset.evalError; } catch (e) { console.error('test card', e); document.body.dataset.evalError = String(e && e.stack || e).slice(0, 300); }
   try { renderPolicy(s); delete document.body.dataset.policyError; } catch (e) { console.error('policy card', e); document.body.dataset.policyError = String(e && e.stack || e).slice(0, 300); }   // a fault here must not stop the rest of the page

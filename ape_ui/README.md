@@ -285,6 +285,26 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
 The top card shows the robot state in words, with the recovery steps when the arm is in
 reflex or user-stopped.
 
+## Franka end-effector settings (red box)
+
+`franka_standard.json` holds the end-effector and load values used for every demo: hand mass 1.33 kg,
+centre of mass 2 / −2 / 5 cm, flange-to-end-effector offset 0, no load. Whenever the robot reports other
+values, a red box at the top of the page lists them. Do not record or run a policy then: on 2026-11-28
+an offset of 10.34 cm, left in Franka Desk, made every policy run of the day worse.
+
+*Set standard values* corrects the end-effector frame, the stiffness frame and the load through the
+controller. It only works while no launch runs and the black stop button is pressed, because the
+reported hand pose jumps when the frame changes. Afterwards release the button and press *Restart
+controller*. Hand mass, centre of mass and inertia can only be changed in Franka Desk (Settings, End
+effector); the box says which. The correction does not change Desk, so also set the values there.
+Code: `franka_config.py`; test: `tests/test_franka_config.py` (with `MOCK_FRANKA=offset` for the mock station).
+
+To look back: `data/franka_config_log.csv` gets a row whenever the robot's values change (while APE and the
+controller run), with the time APE first saw the change and whether it came from Desk (`f_t_ne_cm`) or from the
+controller (`ne_t_ee_cm`, `ee_t_k_cm`). Each evaluated run's `trial.json` holds the values at its start and end,
+the comparison with the standard, and all parameters of the controller's nodes (`station.controller`);
+`trials.csv` has the columns `ee_offset_cm` and `franka_standard`.
+
 ## Stopping
 
 Stop teleop/recording and the controller with the page's buttons **before** closing the

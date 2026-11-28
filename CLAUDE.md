@@ -47,7 +47,7 @@ Course rules that constrain the work:
 - Two people must be present whenever the robot moves, one at the stop button.
 - Data may not be shared between teams.
 - The external camera must not be moved; other teams use the same station.
-- Franka end-effector parameters in Franka Desk are not saved by Desk. They must be identical at collection and inference, so screenshot them after any change.
+- Franka end-effector parameters in Franka Desk are not saved by Desk. They must be identical at collection and inference, so screenshot them after any change. The team's values are in `ape_ui/franka_standard.json`; APE shows a red box when the robot differs and can set the end-effector frame, stiffness frame and load back (`ape_ui/franka_config.py`, since 2026-11-28, after a day of policy runs with a 10.34 cm offset set in Desk; who set it is unknown).
 - Clear processed data off the Robot PC after each session.
 - Minimum observation set: wrist image, workspace image, end-effector pose (position + quaternion), hand joint states.
 
