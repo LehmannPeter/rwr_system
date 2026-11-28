@@ -5,9 +5,10 @@ priority. Starts the full transfer (card 3) when it is asked for.
 - Order: copy what is encoded and not yet on the Training machine (short: about 350 MB for a 3-minute demo), then
   encode, then check. The copy (archive_job.py transfer --no-encode --demo ...) sends and verifies only those demos'
   files plus manifest.csv, and starts the after-transfer step there. It needs archive_host and is on unless
-  archive_copy_each_demo is false. It takes only demos never verified before (a demo that once failed to verify,
-  e.g. one that differs on the Training machine, is left to Transfer new demos); one whose copy did not verify is
-  tried again after COPY_RETRY_S, at most COPY_TRIES times per APE run.
+  archive_copy_each_demo is false. It takes only demos never sent before: no check yet, or only checks made before
+  any transfer sent them (verified.copied false, e.g. a Clear that ran before the demo was encoded). A demo that was
+  sent and failed to verify, e.g. one that differs on the Training machine, is left to Transfer new demos; one whose
+  copy did not verify is tried again after COPY_RETRY_S, at most COPY_TRIES times per APE run.
 - Demos marked keep=discard in manifest.csv are not encoded, copied or checked; discarding the demo being encoded
   stops it (cancel()). A discard (or undo) of a demo already on the Training machine sends manifest.csv again
   (request_copy()), so the merge there leaves it out of dataset versions.
@@ -149,8 +150,8 @@ class Background:
 
     def _to_copy(self, files, dropped):
         """(session, [stems]) to copy now, or None: encoded demos of a session with a raw file here, not discarded, not
-        verified on the Training machine and either never compared with it or copied by this worker fewer than
-        COPY_TRIES times; or demos whose keep value changed (copy_wanted)."""
+        verified on the Training machine and either never sent to it (no check, or checks only with copied false) or
+        copied by this worker fewer than COPY_TRIES times; or demos whose keep value changed (copy_wanted)."""
         if not self.station.copy_enabled():
             return None
         now = time.time()
@@ -164,7 +165,10 @@ class Background:
                 continue
             st = self._status(session, f.stem)
             tries = self.copy_tries.get((session, f.stem), 0)
-            fresh = "verified" not in st if not tries else tries < COPY_TRIES
+            v = st.get("verified")
+            # A failed check counts only once a transfer sent the demo: a Clear that checked it before it was encoded
+            # must not keep it from being copied (s17_2026-11-28 0003). Older checks have no "copied": counted as sent.
+            fresh = (not v or v.get("copied") is False) if not tries else tries < COPY_TRIES
             if fresh and (st.get("archive") or {}).get("ok") and not (st.get("verified") or {}).get("ok") \
                     and not st.get("cleared") and is_archived(f, self.station.data / "archive" / session):
                 sessions.setdefault(session, []).append(f.stem)

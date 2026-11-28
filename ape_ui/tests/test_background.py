@@ -1,7 +1,8 @@
 """Background encoding, raw check, View from raw/archive, Transfer new demos and Clear (card 3), without ROS and without
 a Training machine: the server runs with its stand-in monitor, demos are synthetic raw recordings dropped into
 data/raw/<session>/ (as the logger does after a save), and a local folder stands in for the Training machine.
-Env: RWR_WS = an empty folder with src/rwr_system -> this checkout; APE_RSYNC = an rsync >= 3.2.3.
+Env: RWR_WS = an empty folder with src/rwr_system -> this checkout; APE_RSYNC = an rsync >= 3.2.3. On a station with a
+Training machine in station.json, also set APE_ARCHIVE_HOST to an ssh alias that does not exist (a second guard).
 Prints one line per check; "FAIL" marks a check that did not hold."""
 import json, os, shutil, sys, threading, time, urllib.error, urllib.request
 import numpy as np
@@ -76,9 +77,21 @@ def demos():
 
 def run():
     try:
-        local = lambda cmd: [a for a in cmd] + ["--local-dest", str(DEST)]
-        orig_t, orig_c = S.station.transfer_command, S.station.clear_command
+        # Every job goes to the local stand-in, never to the Training machine in station.json, and starts no
+        # after-transfer step (on 2026-11-28 the per-demo copy, not patched here, sent synthetic demos there).
+        def local(cmd):
+            out, skip = [], False
+            for a in cmd:
+                if skip:
+                    skip = False
+                elif a in ("--host", "--after-transfer"):
+                    skip = True
+                else:
+                    out.append(a)
+            return out + ["--local-dest", str(DEST)]
+        orig_t, orig_c, orig_copy = S.station.transfer_command, S.station.clear_command, S.station.copy_command
         S.station.transfer_command = lambda ds: local(orig_t(ds))
+        S.station.copy_command = lambda ds, stems: local(orig_copy(ds, stems))
         S.station.clear_command = lambda ds: local(S.station._archive_job_args("clear", ds))
         time.sleep(2)
         st = api("/api/status", post=False)
@@ -102,7 +115,8 @@ def run():
                 if w.get("task") == "wait_encode":
                     seen_wait = True
             ds = demos()
-            return len(ds) == 3 and all(m["archive"] and m["archive"]["state"] == "archived" for m in ds.values())
+            # archived, or already copied by the per-demo copy (to the local stand-in)
+            return len(ds) == 3 and all(m["archive"] and m["archive"]["state"] in ("archived", "verified") for m in ds.values())
         t0 = time.time()
         check("all three encoded", wait(watch, 240, 0.1), f"{time.time() - t0:.0f} s")
         check("the .h5.part file is ignored", "20261126_150000" not in demos())
@@ -183,6 +197,7 @@ def run():
         check("only archives copied, no processed files", (DEST / "archive" / SES).is_dir() and not (DEST / "processed").exists())
         check("the demo saved during the transfer: taken by the job, or encoded afterwards", wait(lambda: (demos()["20261126_150606"]["archive"] or {}).get("state") in ("archived", "verified"), 120),
               (demos()["20261126_150606"]["archive"] or {}).get("state"))
+        S.station.copy_enabled = lambda: False   # this demo stays untransferred: no per-demo copy from here on
         make_raw("20261126_150808"); S.bg.wake()
         check("a demo saved after the transfer is encoded, not transferred", wait(lambda: (demos()["20261126_150808"]["archive"] or {}).get("state") == "archived", 120))
 

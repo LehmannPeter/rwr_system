@@ -102,9 +102,11 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
    - **Each demo is copied as soon as it is encoded** (also in the background, before the next encode): only that
      demo's archive files (about 350 MB for a 3-minute demo) are copied and verified, plus `manifest.csv`, and the
      after-transfer step is started on the Training machine (`archive_job.py transfer --no-encode --demo <demo>`).
-     It is suspended during a recording like the encode. It takes demos never verified before; a copy that did not
-     verify (network down, a file that differs there) is tried again after 10 min, at most 3 times per APE run,
-     then left to *Transfer new demos*. Needs `archive_host`; off with `"archive_copy_each_demo": false` in
+     It is suspended during a recording like the encode. It takes demos never sent before: no check yet, or only
+     checks made before any transfer sent them (`verified.copied` false in the demo's status, e.g. a *Clear* that ran
+     while the demo still waited to be encoded; since 2026-11-28, before that such a demo was never copied). A copy
+     that did not verify (network down, a file that differs there) is tried again after 10 min, at most 3 times per
+     APE run, then left to *Transfer new demos*. Needs `archive_host`; off with `"archive_copy_each_demo": false` in
      `station.json`. So at the end of a session usually nothing is left to copy.
    - *Discard* (next to *View*) sets `keep` to `discard` in `manifest.csv`; *Undo* sets it back to `keep`. A
      discarded demo is not encoded, copied or checked (an encode of it in progress stops), and *Clear* deletes its raw

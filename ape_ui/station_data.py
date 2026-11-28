@@ -321,6 +321,8 @@ class Station:
             state, text = "verified", f"copied and verified {v.get('at', '')}"
         elif a and not a.get("ok", True):   # the cause, rather than "not verified" (its consequence)
             state, text = "archive_failed", "; ".join(a.get("errors") or []) or "archiving failed"
+        elif v and v.get("copied") is False and a.get("ok"):   # only checked (by a Clear) before any copy
+            state, text = "archived", "archived, not copied yet"
         elif v:
             state, text = "not_verified", "; ".join(v.get("problems") or []) or "not verified"
         elif a:
