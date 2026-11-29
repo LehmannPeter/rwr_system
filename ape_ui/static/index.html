@@ -124,6 +124,13 @@ button.rec { background: var(--bad); border-color: var(--bad); color: #fff; }
 td.t-ok { background: var(--ok-bg); color: var(--ok); font-weight: 600; } td.t-warn { background: var(--warn-bg); color: var(--warn); font-weight: 600; } td.t-bad { background: var(--bad-bg); color: var(--bad); font-weight: 600; }
 .cam img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .cam .tag { position: absolute; left: 8px; top: 6px; font-size: 12px; font-weight: 600; color: #fff; background: rgba(0,0,0,.55); padding: 1px 7px; border-radius: 5px; }
+.cam-count { position: absolute; right: 8px; top: 6px; min-width: 96px; text-align: right; color: #fff; background: rgba(0,0,0,.62); padding: 3px 10px 5px; border-radius: 8px; border: 2px solid transparent; line-height: 1.1; pointer-events: none; transition: border-color .3s, background .3s; }
+.cam-count .n { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.cam-count .l { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cam-count.idle { opacity: .75; }
+.cam-count.idle .n { font-size: 22px; }
+.cam-count.flash { border-color: #3ad17a; background: rgba(20,110,55,.78); }
+.cam-count.over { border-color: #e0a526; }
 .cam .none { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; color: #9aa6b6; font-size: 13px; padding: 12px; }
 .sub-h { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 6px; }
 .fingers { display: grid; gap: 6px; }
@@ -277,7 +284,7 @@ input[type=range] { width: 100%; }
   <section class="card">
     <div class="row head"><h2>Live view</h2><div class="muted" id="live-note"></div></div>
     <div class="cams">
-      <div class="cam wide"><img id="cam-oakd_front_view" alt="Workspace camera"><span class="tag">Workspace</span><div class="none" id="none-oakd_front_view">No image. The cameras run with the station launch (section 2).</div></div>
+      <div class="cam wide"><img id="cam-oakd_front_view" alt="Workspace camera"><span class="tag">Workspace</span><div class="cam-count" id="cam-count" hidden title="Cubes placed on the surface of their colour, counted live from this camera (card 5)."><div class="n num" id="cc-n"></div><div class="l" id="cc-l"></div></div><div class="none" id="none-oakd_front_view">No image. The cameras run with the station launch (section 2).</div></div>
       <div class="cam tall"><img id="cam-oakd_wrist_view" alt="Wrist camera, turned 90 degrees anticlockwise for display"><span class="tag">Wrist (turned for display)</span><div class="none" id="none-oakd_wrist_view">No image.</div></div>
     </div>
     <div class="live">
@@ -1246,6 +1253,27 @@ $('ev-review').addEventListener('click', async e => {
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   evShown['ev-review'] = ''; evShown['ev-trials'] = ''; await loadEval();
 });
+function renderCamCount(p, c, lv) {   // the live count as a badge on the workspace image, while a policy launch runs
+  const box = $('cam-count'), n = $('cc-n'), l = $('cc-l');
+  box.hidden = !p.running;
+  if (!p.running) { renderCamCount.last = null; return; }
+  const run = EV.state === 'running' && c, placed = lv.fresh ? lv.placed.length : null;
+  box.classList.toggle('idle', !run);
+  box.classList.toggle('over', !!run && c.elapsed >= EV.graded_seconds);
+  box.title = 'Cubes placed on the surface of their colour, counted live from this camera (card 5).';
+  if (!lv.fresh) { n.textContent = '–'; l.textContent = 'counter starting…'; return; }
+  if (lv.problem) { n.textContent = placed; l.textContent = lv.problem.length > 34 ? lv.problem.slice(0, 33) + '…' : lv.problem; box.title = lv.problem; }
+  else if (run) {
+    const in180 = lv.placed.filter(t => t <= EV.graded_seconds).length;
+    n.textContent = placed;
+    l.textContent = `placed · ${mmss(c.elapsed)}` + (c.elapsed >= EV.graded_seconds ? ` · ${in180} in ${mmss(EV.graded_seconds)}` : '');
+  } else { n.textContent = placed; l.textContent = EV.state === 'saving' ? 'saving the run…' : p.preview ? 'preview: not a run' : 'since launch, not a run'; }
+  const key = (run ? c.id : 'launch') + ':' + placed;   // flash green when the count goes up
+  if (renderCamCount.last && renderCamCount.last.split(':')[0] === key.split(':')[0] && +renderCamCount.last.split(':')[1] < placed) {
+    box.classList.add('flash'); clearTimeout(renderCamCount.t); renderCamCount.t = setTimeout(() => box.classList.remove('flash'), 1500);
+  }
+  renderCamCount.last = key;
+}
 function renderEval(s) {
   const was = evHave; evHave = (s.features || []).includes('eval'); EV = evHave ? s.eval : null;
   if (!evHave) { pill($('ev-pill'), 'Not available', ''); $('ev-notes').innerHTML = '<div class="note warn">Restart APE to use this card: the running server was started before the card was added.</div>'; return; }
@@ -1253,8 +1281,9 @@ function renderEval(s) {
   const p = s.procs.inference, c = EV.current, lv = EV.live || {};
   $('ev-track').innerHTML = !p.running ? '' : !lv.fresh ? 'Cube tracking: starting…'
     : 'Cube tracking: ' + (lv.problem ? `<span class="tag-warn">${esc(lv.problem)}</span>` : `${esc(lv.colour)} cube ${lv.cube ? 'seen' : 'not seen right now'}${lv.at_surface ? ', at its surface' : ''}`)
-      + (EV.state === 'running' ? '.' : `. Placements counted since the launch started: ${lv.placed.length} (try it: put the cube on its surface by hand).`) + ' The Live view shows the floor outline, the cube and its path.';
+      + (EV.state === 'running' ? '.' : `. Placements counted since the launch started: ${lv.placed.length} (try it: put the cube on its surface by hand).`) + ' The Live view shows the count, the floor outline, the cube and its path.';
   $('ev-info').innerHTML = `Every policy run is evaluated by itself: from <b>Start policy</b> to <b>Stop policy</b> in card 4. Evaluated are live runs only, not previews. The cubes placed on the surface of their colour are counted from the workspace camera while the policy runs; the Live view shows what the count sees. Both camera views and the arm and hand signals are saved in <code>${esc(EV.folder)}</code>.`;
+  renderCamCount(p, c, lv);
   let state = 'No policy running', cls = 'idle', sub = '', timer = '', pl = ['Idle', ''];
   if (EV.state === 'running') {
     state = 'Evaluating'; cls = 'rec'; pl = ['Evaluating', 'bad busy'];

@@ -1990,7 +1990,8 @@ def eval_watch():
 
 
 def _draw_tracking(img):
-    """Paint what the live count sees onto a workspace camera image (BGR): the floor's outline, the cube and its path."""
+    """Paint what the live count sees onto a workspace camera image (BGR): the floor's outline, the cube and its path.
+    The number of placed cubes is shown by the page, as a badge over this image."""
     import cv2
     import numpy as np
 
@@ -2009,7 +2010,7 @@ def _draw_tracking(img):
         centre, radius = (int(round(x * k)), int(round(y * k))), int(round((area / 3.1416) ** 0.5 * k)) + 6
         cv2.circle(img, centre, radius, (0, 0, 0), 4, cv2.LINE_AA)
         cv2.circle(img, centre, radius, (0, 255, 0) if st["at_surface"] else (255, 255, 0), 2, cv2.LINE_AA)   # green while it is at its surface
-    text = st["problem"] or f"cube: {st['colour']}{'' if st['cube'] else ' (not seen)'}   placed: {len(st['placed'])}"
+    text = st["problem"] or f"cube: {st['colour']}{'' if st['cube'] else ' (not seen)'}"   # the count itself is the page's badge (top right)
     for colour, thick in (((0, 0, 0), 4), ((255, 255, 255), 1)):
         cv2.putText(img, text, (10, img.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, colour, thick, cv2.LINE_AA)
 
