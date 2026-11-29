@@ -174,6 +174,7 @@ class Policies:
                 "name": d.name,
                 "dataset": str(cfg.get("dataset_name") or ""),
                 "algo": str(_get(cfg, "algo_cfg._target_", "")).rsplit(".", 1)[-1],
+                "task_command": bool(_get(cfg, "task_command.enabled", False)),   # trained with the target-colour command
                 "checkpoints": [{
                     "name": str(p.relative_to(d)), "mb": round(p.stat().st_size / 1e6),
                     "modified": p.stat().st_mtime, "previewed": previewed.get(str(p.relative_to(d)), ""),

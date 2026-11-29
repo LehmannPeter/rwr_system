@@ -34,6 +34,7 @@ import torch
 import yaml
 
 from faive_system.src.common.ros_utils import numpy_to_float32_multiarray, float32_multiarray_to_numpy
+from faive_system.src.common import task_command
 from srl_il.export.policy import get_policy_from_ckpt
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy, HistoryPolicy
 
@@ -45,6 +46,21 @@ import h5py
 # 2026-11-25) and every rejection reset the policy. Only a quaternion far from length 1 is still rejected: 0.9 means
 # averaged predictions about 100 degrees apart, or a broken output.
 QUAT_NORM_RANGE = (0.9, 1.1)
+
+
+def training_config(ckpt_path):
+    """The run's config.yaml (next to the checkpoint or one folder up, as get_policy_from_ckpt finds it), or {}."""
+    folder = os.path.dirname(ckpt_path)
+    for path in (os.path.join(folder, "config.yaml"), os.path.join(os.path.dirname(folder), "config.yaml")):
+        if os.path.exists(path):
+            with open(path) as f:
+                return yaml.safe_load(f) or {}
+    return {}
+
+
+# The target-colour command (bonus subtask) is published about 5 times per second; an older one means the
+# publisher (APE) stopped or the feature was switched off there, and the policy pauses.
+TASK_COMMAND_MAX_AGE_S = 1.0
 
 
 def unit_pose(action):
@@ -181,6 +197,27 @@ class PolicyPlayerAgent(Node):
         self.policy = get_policy_from_ckpt(self.policy_ckpt_path)
         self.policy.reset_policy()
 
+        # --- Target-colour command (bonus subtask): only when the policy was trained with it ---
+        # rwr_il writes task_command (enabled, datakey, classes) into the run's config.yaml; policies without it
+        # never see the command and the node behaves as before.
+        cmd_cfg = (training_config(self.policy_ckpt_path).get("task_command") or {})
+        self.task_enabled = bool(cmd_cfg.get("enabled"))
+        self.task_key = cmd_cfg.get("datakey", task_command.DATAKEY)
+        self.task_classes = tuple(cmd_cfg.get("classes") or task_command.COLOURS)
+        self.task_text = None      # last text received
+        self.task_colour = None    # the colour it names, or None
+        self.task_time = None      # when it arrived (node clock)
+        self.task_running_colour = None   # the colour the running policy's current plans were made for
+        if self.task_enabled:
+            topic = inference_config.get("task_command_topic", task_command.TOPIC)
+            self.task_sub = self.create_subscription(
+                ROSString, topic, self.task_command_callback, 10, callback_group=self.observation_callbacks,
+            )
+            self.get_logger().info(
+                f"This policy takes a target-colour command: listening on {topic}, classes {list(self.task_classes)}, "
+                f"input '{self.task_key}'. It pauses while no command arrives."
+            )
+
         # --- State variables ---
         self.running_policy = False
         self.log_file = None
@@ -207,10 +244,14 @@ class PolicyPlayerAgent(Node):
             if self.arm_init_deadline is not None or self.arm_init_failed:
                 self.get_logger().warn("Arm initialization is pending or failed. Finish it, retry init_arm, or reset.")
                 return
+            if self.task_enabled and self.task_command_problem():
+                self.get_logger().warn(f"Not started: {self.task_command_problem()}. Set the target in APE first.")
+                return
             if not self.running_policy:
                 self.start_logging()
                 self.policy.reset_policy()
                 self.policy_stamp = None
+                self.task_running_colour = None
                 self.running_policy = True
                 self.get_logger().info("Policy started.")
         elif command == "stop":
@@ -447,6 +488,26 @@ class PolicyPlayerAgent(Node):
             self.obs_values[key] = value
             self.obs_stamps[key] = self.get_clock().now().to_msg()
 
+    def task_command_callback(self, msg: ROSString):
+        colour = task_command.parse_colour(msg.data, self.task_classes)
+        with self.lock:
+            changed = colour != self.task_colour
+            self.task_text, self.task_colour, self.task_time = msg.data, colour, time.monotonic()
+        if changed:
+            self.get_logger().info(f"Target command: {msg.data!r} -> {colour or 'no single colour'}")
+
+    def task_command_problem(self):
+        """Why the command cannot be used now ("" when it can)."""
+        with self.lock:
+            text, colour, at = self.task_text, self.task_colour, self.task_time
+        if at is None:
+            return "no target command received"
+        if time.monotonic() - at > TASK_COMMAND_MAX_AGE_S:
+            return f"target command is {time.monotonic() - at:.1f} s old"
+        if colour is None:
+            return f"target command {text!r} names no single colour of {list(self.task_classes)}"
+        return ""
+
     def get_current_observations(self):
         """Gather current observations from cameras, arm(s), and hand(s)."""
         images_and_stamps = {cam.name: cam.get_im() for cam in self.camera_listeners}
@@ -526,6 +587,20 @@ class PolicyPlayerAgent(Node):
         if obs_dict is None or problems:
             self.discard_actions(", ".join(problems) or "missing observation")
             return
+        if self.task_enabled:
+            problem = self.task_command_problem()
+            if problem:
+                self.task_running_colour = None
+                self.discard_actions(problem)
+                return
+            colour = self.task_colour
+            if colour != self.task_running_colour:
+                # a new target: drop the plans made for the previous one, so the next step plans afresh
+                if self.task_running_colour is not None:
+                    self.get_logger().info(f"Target changed to {colour}: starting a new plan.")
+                self.policy.reset_policy()
+                self.task_running_colour = colour
+            obs_dict[self.task_key] = np.asarray(task_command.one_hot(colour, self.task_classes), dtype=np.float32)
 
         dbg_info = {} if self.logfile_root != "" else None
         # The model only runs when the policy starts a new plan (every `update_every` steps).

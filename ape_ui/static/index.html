@@ -99,6 +99,15 @@ button.rec { background: var(--bad); border-color: var(--bad); color: #fff; }
 .seg button { border: 0; border-radius: 0; padding: 6px 12px; font-weight: 600; background: transparent; }
 .seg button.on { background: var(--accent); color: var(--accent-ink); }
 .dim { opacity: .5; pointer-events: none; }
+.tg-show { margin-top: 8px; border-radius: 8px; padding: 10px 12px; text-align: center; font-size: 30px; font-weight: 800; letter-spacing: .04em; border: 3px solid var(--line); }
+.tg-show.red { background: #d32f2f; color: #fff; border-color: #d32f2f; }
+.tg-show.blue { background: #1565c0; color: #fff; border-color: #1565c0; }
+.tg-show.yellow { background: #f9c80e; color: #1d1d1d; border-color: #f9c80e; }
+.tg-show.none { color: var(--muted); font-size: 16px; font-weight: 600; }
+.tg-show.fresh { animation: tgflash .35s ease-in-out 3; }
+@keyframes tgflash { 50% { filter: brightness(1.6); transform: scale(1.03); } }
+.tg-colours button { min-width: 74px; }
+.tg-colours button.on.red { background: #d32f2f; color: #fff; } .tg-colours button.on.blue { background: #1565c0; color: #fff; } .tg-colours button.on.yellow { background: #f9c80e; color: #1d1d1d; }
 /* Live view: cameras, then both arm plots across the same width as the camera row, then hand and readouts side by side */
 .live { display: grid; gap: 12px; margin-top: 12px; }
 .live-left { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 16px; align-items: start; min-width: 0; }
@@ -208,6 +217,29 @@ input[type=range] { width: 100%; }
         <div id="op-attn"></div>
       </div>
       <div style="display:grid; gap:8px">
+      <div class="toggles" id="op-target">
+        <div class="toggle" style="display:block">
+          <div class="row" style="justify-content:space-between; gap:12px">
+            <div><div class="t">Target command (bonus 2.3)</div><div class="d" id="tg-d">Off: nothing is published and recordings have no command, as before.</div></div>
+            <div class="seg" id="tg-on"><button data-v="1">On</button><button data-v="0">Off</button></div>
+          </div>
+          <div id="tg-body" style="display:none">
+            <div class="tg-show none" id="tg-show" title="The colour to relocate now. Published on /task_description and recorded with the demo.">no target</div>
+            <div class="muted" id="tg-since" style="font-size:12.5px; margin-top:3px; text-align:center"></div>
+            <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; justify-content:center">
+              <div class="seg tg-colours" id="tg-colours" title="Set the target by hand. Keys 1, 2, 3."></div>
+              <button id="tg-next" title="A new random target among the colours in the arena, balanced over the colours. Key N.">Next random (N)</button>
+            </div>
+            <div class="row" style="gap:6px 14px; margin-top:8px; flex-wrap:wrap">
+              <label title="Random: APE picks the next target after each saved or discarded demo, and on Next. Manual: only the colour buttons change it.">Mode <span class="seg" id="tg-mode"><button data-m="random">Random</button><button data-m="manual">Manual</button></span></label>
+              <span title="Which cube colours are in the arena. Random picks only among these.">In arena <span id="tg-present"></span></span>
+            </div>
+            <div class="muted" style="font-size:12.5px; margin-top:6px">Change the target only with the hand empty, right after a release, and pause about a second before reaching for the new cube. Keys 1/2/3 and N work when no text field has focus.</div>
+            <div class="muted" id="tg-log" style="font-size:12.5px; margin-top:4px"></div>
+            <div id="tg-note"></div>
+          </div>
+        </div>
+      </div>
       <div class="toggles" id="op-labels">
         <div class="toggle" style="display:block"><div><div class="t">Demo labels</div><div class="d">Stored with each saved demo. They stay as set until you change them.</div></div>
           <div class="row" style="gap:6px 14px; margin-top:6px; flex-wrap:wrap">
@@ -587,8 +619,56 @@ function seg(id, value, enabled) {
 }
 const mmss = t => { t = Math.max(0, Math.floor(t || 0)); return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0'); };
 
+/* ---------- target command (bonus 2.3) ---------- */
+const TG_KEYS = ['red', 'blue', 'yellow'];
+let TG = null, tgLastChange = null;
+function handClosed() {   // 0 = open, 1 = closed: mean over the fingers of the live bars, or null
+  if (!LIVE || !LIVE.hand) return null;
+  const v = FN.map(f => flex(LIVE.hand, f)).filter(x => x != null);
+  return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+}
+async function tgPost(action, body) {
+  const hand = handClosed(), b = Object.assign({}, body || {}, hand != null ? {hand_closed: hand} : {});
+  const r = await post('/api/target/' + action, b);
+  if (r && (action === 'set' || action === 'next') && OP && OP.rec === 'recording' && hand != null && hand > 0.5)
+    toast(`Target changed while the hand looked closed (${Math.round(hand * 100)} %). Change it only after a release; the change is logged with the demo.`);
+  return r;
+}
+for (const b of $('tg-on').querySelectorAll('button')) b.onclick = () => tgPost('on', {on: b.dataset.v === '1'});
+for (const b of $('tg-mode').querySelectorAll('button')) b.onclick = () => tgPost('mode', {value: b.dataset.m});
+$('tg-colours').innerHTML = TG_KEYS.map((c, i) => `<button data-c="${c}" class="${c}">${i + 1} ${c}</button>`).join('');
+for (const b of $('tg-colours').querySelectorAll('button')) b.onclick = () => tgPost('set', {colour: b.dataset.c});
+$('tg-next').onclick = () => tgPost('next');
+$('tg-present').innerHTML = TG_KEYS.map(c => `<label style="margin-left:6px"><input type="checkbox" data-c="${c}"> ${c}</label>`).join('');
+for (const cb of $('tg-present').querySelectorAll('input')) cb.onchange = () => tgPost('present', {colours: [...$('tg-present').querySelectorAll('input')].filter(x => x.checked).map(x => x.dataset.c)});
+document.addEventListener('keydown', e => {
+  if (!TG || !TG.enabled || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  const t = e.target, tag = t && t.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable) || (t && t.closest && t.closest('.xterm'))) return;
+  if (['1', '2', '3'].includes(e.key)) { e.preventDefault(); tgPost('set', {colour: TG_KEYS[+e.key - 1]}); }
+  else if (e.key === 'n' || e.key === 'N') { e.preventDefault(); tgPost('next'); }
+});
+function renderTarget(o) {
+  const t = o.target; if (!t) { $('op-target').style.display = 'none'; return; }
+  TG = t;
+  for (const b of $('tg-on').querySelectorAll('button')) { b.classList.toggle('on', (b.dataset.v === '1') === !!t.enabled); b.disabled = o.rec === 'recording'; }
+  $('tg-body').style.display = t.enabled ? '' : 'none';
+  $('tg-d').textContent = t.enabled ? `On: APE publishes the target on ${t.topic} and every recording gets it. Recording needs a target.` : 'Off: nothing is published and recordings have no command, as before.';
+  const show = $('tg-show'), c = t.colour;
+  show.className = 'tg-show ' + (c || 'none') + (c && t.since != null && t.since < 1.2 ? ' fresh' : '');
+  const label = c ? '→ ' + c.toUpperCase() : 'no target: choose a colour';
+  if (show.textContent !== label) show.textContent = label;
+  $('tg-since').textContent = c && t.since != null ? `set ${t.since < 60 ? t.since.toFixed(1) + ' s' : mmss(t.since)} ago` : '';
+  for (const b of $('tg-colours').querySelectorAll('button')) { b.classList.toggle('on', b.dataset.c === c); }
+  for (const b of $('tg-mode').querySelectorAll('button')) b.classList.toggle('on', b.dataset.m === t.mode);
+  for (const cb of $('tg-present').querySelectorAll('input')) { const want = t.present.includes(cb.dataset.c); if (cb.checked !== want) cb.checked = want; }
+  $('tg-log').innerHTML = o.rec === 'recording' && t.log.length ? 'This recording: ' + t.log.map(e => `${mmss(e.t)} ${esc(e.colour)}${e.hand_closed != null && e.hand_closed > 0.5 ? ' <b title="the hand looked closed at this change">(hand closed?)</b>' : ''}`).join(' → ') : '';
+  $('tg-note').innerHTML = t.enabled && !c ? '<div class="note warn">Set a target before recording.</div>' : '';
+}
+
 function renderOperate(s) {
   const o = s.operate, c = (s.ros && s.ros.checks) || {}; SV = c.services || {};
+  renderTarget(o);
   const r = s.ros && s.ros.robot;
   const haveTeleop = !!SV.resume, haveHand = !!SV.hand_follow, haveLog = !!SV.rec_start;
   const available = haveTeleop || haveHand;
@@ -922,7 +1002,7 @@ function fillPolicies() {
   if (r && r.checkpoints.some(c => c.name === wantCk)) ck.value = wantCk;
   const folder = `<code>${esc(POL.folder || '')}</code>`;
   $('pol-info').innerHTML = !r ? `No policies on this PC yet. Copy a training run into ${folder}<code>/&lt;run&gt;/</code>: its <code>config.yaml</code> and <code>checkpoints/*.pth</code>, in that layout.`
-    : `${r.algo ? esc(r.algo) + ', trained' : 'Trained'} on dataset version <b>${esc(r.dataset || 'unknown')}</b>. Runs are read from ${folder}. Every start of the policy writes a log to <code>${esc(POL.logs_folder || '')}</code> (${POL.logs_gb} GB so far; with both images in every step, about 1.4 GB per minute).`;
+    : `${r.algo ? esc(r.algo) + ', trained' : 'Trained'} on dataset version <b>${esc(r.dataset || 'unknown')}</b>.${r.task_command ? ' <b>Takes the target-colour command</b>: switch the Target panel (Operate card) on and set a target before starting; it pauses while none is published.' : ''} Runs are read from ${folder}. Every start of the policy writes a log to <code>${esc(POL.logs_folder || '')}</code> (${POL.logs_gb} GB so far; with both images in every step, about 1.4 GB per minute).`;
 }
 async function loadPolicies() {
   if (!polHave) return;

@@ -44,6 +44,30 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
    - *Demo labels* (top of the inputs column): *Cube colour* (red, blue, yellow, mixed),
      *Arena pose*, *Cube cell*, *Cube orientation* (c0, c1, c2). They stay as set until changed. Each saved demo gets a row in
      `data/manifest.csv` with them (the Save button shows the colour it will write).
+   - *Target command (bonus 2.3)*, above the labels, **off by default**. Off: nothing is published and
+     recordings have no command, exactly as before. On: APE publishes the target colour as plain text
+     (`red`, `blue`, `yellow`) on `/task_description` 5 times per second, the logger records it with every
+     demo, and the synchronisation turns it into `observations/task_onehot` (one-hot per frame, the last command
+     before each frame). The large coloured field shows the current target.
+     - *Random* (default): APE picks the target among the colours ticked *In arena*, balanced over the colours
+       (each pick comes from the colours picked least so far, up to one more), on *Next random* (key N) and
+       after every saved or discarded demo. *Manual*: only the colour buttons (keys 1, 2, 3) change it. The
+       colour buttons and Next work in both modes.
+     - Recording, and *Start teleop + recording*, are refused while the panel is on and no target is set.
+       The panel can only be switched on or off between recordings.
+     - Change the target only with the hand empty, right after a release, and pause about a second before
+       reaching for the new cube. Both gloves are worn, so the second person presses the keys or buttons.
+       A change while the finger bars show the hand more than half closed is accepted but flagged in a message
+       and in the log. Keys work whenever no text field has focus.
+     - Each saved demo's `.meta.json` gets `task_command`: the colours in the arena, the mode and every change
+       (seconds since the recording started, colour, how it was made, how closed the hand looked). The recorded
+       topic is what training uses; this log is for checking.
+     - On/off, mode and *In arena* are kept in `~/.ros/ape_ui_settings.json` (next to *After stopping a recording*).
+     - A policy trained with the command (rwr_il `task_command.enabled=true`; card 4 says *Takes the
+       target-colour command*) is only started while the panel is on with a target set. The inference node
+       reads the command from the same topic, pauses while it is missing, older than 1 s or names no single
+       colour, and starts a new plan when the target changes. Changing the target during a policy run is the
+       way to command it. Each evaluated run stores `target_at_start`.
    - The hand motors are only powered while teleop runs or the arm moves to a pose. They
      switch off when you pause, and after the launch has started, so they can cool down;
      the fingers are limp then. The *Hand motor torque* switch overrides this.

@@ -144,6 +144,7 @@ Processed HDF5 layout (one file per demonstration, all arrays resampled to a com
 | `observations/right/qpos_hand` | `/right/hand/joint_position_from_motor` | 17 |
 | `right/actions_arm` | `/right/arm/end_effector_pose_cmd` | 7 |
 | `right/actions_hand` | `/right/hand/policy_output` | 17 |
+| `observations/task_onehot` | `/task_description` (only if recorded with APE's Target panel on) | 3: red, blue, yellow |
 | `timestamps` | | ns |
 
 Raw recordings also hold diagnostics that are not copied into the synchronised files (no entry in `keys_and_topics`, so training is unaffected): `/right/hand/motor_current` (mA) and `/right/hand/motor_temperature` (°C), one value per hand motor, and from the Franka robot state `/right/arm/joint_position` (7 angles, rad) and `/right/arm/joint_torque` (7 torques, Nm). The robot state topic is recorded at most 100 times per second (`max_rate_hz` in `datacollection_right.yaml`); which of its fields are saved is set by `FRANKA_STATE_FIELDS` in `src/logger/bag2h5_converter.py`. Recordings from before 2026-11-21 16:00 do not have these groups. The sync script prints "No keys found" for the two hand topics; that is expected.
@@ -173,7 +174,7 @@ Images are sampled by nearest timestamp; poses are interpolated linearly with sl
 - The keyboard runner's software pause holds the last targets. It is not an emergency stop.
 - After a Franka reflex, restarting the controller is not enough: it fails with "Robot is in command error state". Press and release the black stop button, then start the controller again.
 - `ape_ui/run.sh` must be started with its full path; a relative path makes it look for `server.py` in the workspace.
-- Language conditioning for the bonus subtask is not wired up. `keyboard_runner.py --prompt_task_description` publishes `/task_description`, but `datacollection_right.yaml` does not record it and the inference node passes no text to the policy.
+- The bonus subtask's target-colour command (branch `task-command`, 2026-11-28): APE's *Target command* panel (off by default) publishes `red`/`blue`/`yellow` on `/task_description`; `datacollection_right.yaml` records it and synchronises it into `observations/task_onehot` (vocabulary and parser: `src/common/task_command.py`); the inference node feeds it to policies whose `config.yaml` has `task_command.enabled: true` (rwr_il). It is a one-hot over three colours, not free-text language conditioning. String messages are stored one dataset per message since then; bags from before had a single `description` dataset that broke on the second message. See `ape_ui/README.md`, Operate card.
 - Retargeter setting variants (fit2, fit4, fit4_thumb2, fit5), their backups and the offline comparison script are in `~/rwr_humble_ws/retargeter_fits/` on the Robot PC; which one is live is in `handoff/ROBOT_PC_STATE.md`.
 - The retargeter is tuned through `experiments/cfgs/retargeter/*.yaml` with `ros2 launch experiments retargeter_config_helper.launch.py` (hot reload needs `--symlink-install`). See `src/retargeter/README.md`.
 

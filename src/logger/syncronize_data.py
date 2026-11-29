@@ -11,6 +11,13 @@ import cv2
 import re
 import yaml
 
+try:
+    from faive_system.src.common.task_command import COLOURS, parse_colour, one_hot
+except ImportError:   # plain Python on the Training machine: take the module from this checkout
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "common"))
+    from task_command import COLOURS, parse_colour, one_hot
+
 # No ROS import at module level: topic types are compared as strings from the logger config, so this
 # script also runs in plain Python (e.g. on the Training machine) when --cfg_file is given.
 
@@ -32,6 +39,17 @@ class Topic2KeyMatcher:
         self.keys_and_topics = keys_and_topics
         self.match_result_cache = {}
 
+    def match_entries(self, topic, dtype):
+        """(output key, its keys_and_topics entry) for every entry the topic matches."""
+        out = []
+        for key, value in self.keys_and_topics.items():
+            m = value['rgx'].match(topic) if dtype == value['dtype'] else None
+            if m:
+                for i, group in enumerate(m.groups()):
+                    key = key.replace(f"{{{i}}}", group)
+                out.append((key, value))
+        return out
+
     def match(self, topic, dtype):
         """
         Match the given topic to a key keys_and_topics.
@@ -52,6 +70,25 @@ class Topic2KeyMatcher:
             print(f"Warning: No keys found for topic {topic} with dtype {dtype}.")
         self.match_result_cache[(topic, dtype)] = keys
         return keys
+
+
+def sample_colour_onehot(topic_group, desired_timestamps):
+    """Target-colour command per frame: the last text received at or before the frame, as a one-hot vector
+    over COLOURS. Frames before the first message take the first one (APE publishes the command before the
+    recording starts). A text naming no single colour gives zeros, which is reported."""
+    stamps = np.array(sorted(int(k) for k in topic_group.keys()), dtype=np.int64)
+    if len(stamps) == 0:
+        raise ValueError(f"{topic_group.name}: no command messages")
+    texts = []
+    for ts in stamps:
+        value = topic_group[str(ts)][()]
+        texts.append(value.decode() if isinstance(value, bytes) else str(value))
+    codes = np.array([one_hot(parse_colour(t)) for t in texts], dtype=np.float32)
+    bad = sorted({t for t in texts if parse_colour(t) is None})
+    if bad:
+        print(f"Warning: {topic_group.name}: commands naming no single colour {COLOURS}: {bad[:5]}")
+    index = np.clip(np.searchsorted(stamps, desired_timestamps, side="right") - 1, 0, len(stamps) - 1)
+    return codes[index]
 
 
 def sample_and_sync_h5(keys_and_topics, topics_and_types, input_h5_path, output_h5_path, sampling_frequency, compress, resize_to):
@@ -106,10 +143,18 @@ def sample_and_sync_h5(keys_and_topics, topics_and_types, input_h5_path, output_
             topic_group = input_h5[topic]
 
             if topic_type_name == "std_msgs.msg.String":
-                string_data = topic_group["description"]
                 keys = key_matcher.match(topic, topic_type_name)
-                for k in keys:
-                    output_h5.create_dataset(k, data=string_data)
+                if "description" in topic_group:   # old format: one text for the whole recording
+                    for k in keys:
+                        output_h5.create_dataset(k, data=topic_group["description"])
+                    continue
+                for k, entry in key_matcher.match_entries(topic, topic_type_name):
+                    if entry.get("encode") != "colour_onehot":
+                        print(f"No encoding given for text topic {topic} -> {k}. Skipping...")
+                        continue
+                    output_h5.create_dataset(k, data=sample_colour_onehot(topic_group, desired_timestamps))
+                    output_h5[k].attrs["classes"] = list(COLOURS)
+                    print(f"Saved one-hot command {k} from topic {topic}")
                 continue
 
             topic_timestamps = np.array(list(map(int, topic_group.keys())))
