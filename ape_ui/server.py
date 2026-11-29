@@ -1555,6 +1555,12 @@ def cleanup():
     """Ctrl-C everything this page started and give it time to exit cleanly."""
     live.stop()
     bg.stop()
+    if recording.running and _logger_saving():
+        # Stopping now would lose the demo being saved (see _logger_saving); give the conversion up to 10 min.
+        print("The logger is still saving a demo: waiting for it (up to 10 min) before stopping the recording launch...", flush=True)
+        end = time.time() + 600
+        while time.time() < end and recording.running and _logger_saving():
+            time.sleep(1)
     for p in (teleop, recording, inference, job):
         p.stop(grace=10)
     if nuc.state in ("launching", "running"):
@@ -1655,6 +1661,26 @@ def _stop_mover():
         time.sleep(0.2)
     if mover.running:
         raise HTTPException(409, "The arm mover for Move to center did not stop. Try again.")
+
+
+LOGGER_PART_FRESH_S = 60   # a raw .h5.part written to within this time: the logger is converting it right now
+
+
+def _logger_saving():
+    """Why stopping the recording launch now would lose a demo, or "" if it would not. Ctrl-C kills the logger in the
+    middle of its .h5 conversion; the half file stays as .h5.part and the bag is deleted at the next Start (two s17
+    demos were lost that way on 2026-11-28, 23:33 and 23:45)."""
+    if operate.rec == "saving":
+        return "The logger is still saving the last demo. Wait until it says Saved, then stop the launch."
+    # A conversion this page did not start or lost track of (APE restarted, a timed-out call): its .h5.part grows.
+    now = time.time()
+    for part in RAW.glob("*/*.h5.part"):
+        try:
+            if now - part.stat().st_mtime < LOGGER_PART_FRESH_S:
+                return f"The logger is still writing {part.parent.name}/{part.name}. Wait until it is done, then stop the launch."
+        except OSError:
+            pass
+    return ""
 
 
 def _launch_guard():
@@ -2328,12 +2354,20 @@ async def terms_stream(request: Request):
 
 
 @app.post("/api/{name}/stop")
-def proc_stop(name: str):
+async def proc_stop(name: str, request: Request):
     if name == "nuc":
-        nuc.stop_controller()
+        await asyncio.to_thread(nuc.stop_controller)
         return nuc.info()
     if name not in ("teleop", "recording"):
         raise HTTPException(404)
+    if name == "recording":
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        why = _logger_saving()
+        if why and not (isinstance(body, dict) and body.get("force")):
+            raise HTTPException(409, why)
     PROCS[name].stop()
     return PROCS[name].info()
 

@@ -170,7 +170,7 @@ Images are sampled by nearest timestamp; poses are interpolated linearly with sl
 - The Quick Guide's inference command omits `policy_ckpt_path`, which is required.
 - The MXIDs committed in `cube_sorting_task.yaml` are the course station's. Confirm them on the actual station; `.gitignore` excludes `local/` for station-specific copies, passed as `oakd_config:=`.
 - Raw recordings hold uncompressed images and are large. `*.h5` is git-ignored.
-- The logger writes each raw file as `<name>.h5.part` and renames it to `.h5` when complete (since 2026-11-25), because APE's processing and upload jobs may run during a recording (at `nice 19`). Tools that read raw files must only take `*.h5`. A leftover `.h5.part` is a save that failed midway.
+- The logger writes each raw file as `<name>.h5.part` and renames it to `.h5` when complete (since 2026-11-25), because APE's processing and upload jobs may run during a recording (at `nice 19`). Tools that read raw files must only take `*.h5`. A leftover `.h5.part` is a save that failed midway. Since 2026-11-29 APE refuses to stop the recording launch while a save runs (`_logger_saving` in `ape_ui/server.py`: APE state *saving*, or a `.h5.part` written to in the last 60 s); the page offers *Stop anyway?*.
 - The keyboard runner's software pause holds the last targets. It is not an emergency stop.
 - After a Franka reflex, restarting the controller is not enough: it fails with "Robot is in command error state". Press and release the black stop button, then start the controller again.
 - `ape_ui/run.sh` must be started with its full path; a relative path makes it look for `server.py` in the workspace.

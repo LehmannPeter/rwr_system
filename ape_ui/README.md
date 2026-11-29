@@ -41,6 +41,11 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      recording* when ready, or *Pause teleop*.
    - *Start teleop + recording*: starts both at once.
    - *Stop recording and pause*, then *Save demo* or *Discard*. Wait for the save to finish.
+     While the logger is saving (converting the recording to `.h5`), the station launch's *Stop* is
+     refused: stopping would kill the conversion and lose the demo (two were lost that way on
+     2026-11-28). It also counts as saving when a raw `.h5.part` was written to in the last 60 s, so
+     a save APE lost track of is protected too. *Stop anyway?* forces it. Closing the server waits up
+     to 10 min for a running save before it stops the launch (since 2026-11-29).
    - *Demo labels* (top of the inputs column): *Cube colour* (red, blue, yellow, mixed),
      *Arena pose*, *Cube cell*, *Cube orientation* (c0, c1, c2). They stay as set until changed. Each saved demo gets a row in
      `data/manifest.csv` with them (the Save button shows the colour it will write).

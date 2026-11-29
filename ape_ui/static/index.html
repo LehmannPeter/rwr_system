@@ -574,7 +574,19 @@ $('recording-start').onclick = () => {
   $('recording-details').open = true; post('/api/recording/start', {dataset_name: name, hand: $('rec-hand').checked});
 };
 $('handonly-start').onclick = () => { $('recording-details').open = true; post('/api/hand_only/start'); };
-$('recording-stop').onclick = () => post('/api/recording/stop');
+$('recording-stop').onclick = async () => {
+  // The server refuses (409) while the logger is saving a demo: Ctrl-C would kill the conversion and lose the demo.
+  try {
+    const r = await fetch('/api/recording/stop', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    if (r.status === 409) {
+      const j = await r.json().catch(() => ({}));
+      if (confirm((j.detail || 'The logger is still saving a demo.') + '\n\nStop anyway? The demo being saved is lost.')) await post('/api/recording/stop', {force: true});
+    } else if (!r.ok) {
+      const j = await r.json().catch(() => ({})); toast(j.detail || ('Request failed: ' + r.status));
+    }
+  } catch (e) { toast('The dashboard server is not answering.'); }
+  refresh();
+};
 
 /* ---------- operate ---------- */
 let OP = null, SV = {}, busy = false;
