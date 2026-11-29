@@ -249,3 +249,18 @@ Report back in `ROBOT_PC_STATE.md`:
 - whether the live view, the stream rates or the arm stalled during any recording;
 - if step 10 was needed: what failed and which branch APE runs on now;
 - anything blocked, and why.
+
+## 2026-11-29-01: Live cube count as a badge in the Live view
+Why: the live count of placed cubes was only a small line of text at the bottom of the workspace image. The person wants it visible in the Live view while a policy runs. Commit `75be9bb` (on `main`; `task-command` points to the same commit) adds a large badge in the top right of the workspace camera. During an evaluated run it shows the cubes placed and the run time; after 3:00 it also shows the count within the first 3:00 and gets an amber border. It is dimmed and says "preview: not a run" or "since launch, not a run" during a preview or before *Start policy*, and it flashes green when the count goes up. The count is no longer written into the image itself (colour, floor outline, cube ring and path stay). Only `ape_ui/static/index.html` and `ape_ui/server.py` changed; the counting rule is unchanged.
+Steps:
+1. Between two sessions. Ask the person at the station before step 3: it restarts APE, and a restart stops every launch APE started. No policy may be running, no demo may be being recorded or saved, and no *Transfer*, *Clear* or evaluation upload job may be running.
+2. In the `rwr_system` checkout APE runs from (`~/Projects/rwr_system`): `git status --short`. If it lists changes to tracked files under `ape_ui/`, `src/logger/`, `experiments/` or `CLAUDE.md`, stop and report them (blocked); do not commit, stash or discard them. Note the branch and commit (`git status -sb`, `git log -1 --oneline`). The branch should be `main` or `task-command`; on any other branch, stop and report it (blocked). Then `git fetch origin && git merge --ff-only origin/<that branch>`; `git log -1 --oneline` must show `75be9bb` or a later commit, and `grep -c renderCamCount ape_ui/static/index.html` must print a number above 0. If the fast-forward is refused, stop and report the message (blocked).
+3. Restart APE (`ape_ui/run.sh`, with its full path). Reload the page (Ctrl+Shift+R). With no policy launch running, the workspace image must show no badge.
+4. Check without motion if the person agrees: start the newest checkpoint in card 4 **in preview** (the policy launch moves the hand to neutral: ask first). The badge must appear in the top right of the workspace image, show "counter starting…" for a few seconds, then a dimmed number with "preview: not a run". Put the cube on its surface by hand: the number must go up by one and the badge flash green. Stop the launch: the badge must disappear.
+5. The badge during a live run is checked with the next live policy run the team does anyway (two people, one at the stop button). It shows the same number as card 5's timer line. Nothing extra needs to be run for this instruction.
+6. If APE does not start, or the page or the Live view behaves differently from before apart from the badge: `git switch --detach <commit noted in step 2>`, restart APE, and report what happened.
+Report back in `ROBOT_PC_STATE.md`:
+- the branch and commit before step 2, and the commit after it;
+- the results of steps 3 and 4 (pass or what happened; step 4 "not done" if the person did not want a preview now);
+- after the next live run, whether the badge matched card 5's count and the run's saved count;
+- anything blocked, and why.
