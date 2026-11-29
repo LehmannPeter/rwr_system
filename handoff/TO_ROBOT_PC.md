@@ -197,3 +197,55 @@ Report back in `ROBOT_PC_STATE.md`:
 - in the Setup table: APE's checkout is on `main`, and reports are committed from `~/rwr_system_main` on branch `robot-pc-state` with `git push origin HEAD:main`;
 - 2026-11-26-05 can be listed as done (merged into `main`), unless the team saw a problem with it;
 - anything blocked, and why.
+
+## 2026-11-28-03: Test the target-colour command for the bonus subtask (branch `task-command`)
+Why: for subtask 2.3 (several cubes, target colour given as a command) branch `task-command` (`abe4181`, = `main` `9141908` plus one commit) adds a *Target command* panel to APE's Operate card, **off by default**. Off: nothing changes. On: APE publishes the target (`red`, `blue` or `yellow`) on `/task_description` 5 times per second, the logger records it, each saved demo's `.meta.json` gets the list of target changes (`task_command`), and the synchronisation turns it into `observations/task_onehot` (one-hot per frame). The inference node gives it to policies trained with rwr_il `task_command.enabled=true` and pauses them while no command arrives; for all other policies it behaves as before. Details: `ape_ui/README.md`, Operate card, *Target command*. Tested on the Training machine without ROS only (parser and synchronisation 14 tests, APE 9 tests with a stand-in for the ROS node, `test_eval` unchanged, training and checkpoint loading on synthetic data); never run with ROS. No policy trained with the command exists yet, so this test covers APE and the recording, plus a preview check that existing policies still run. Nothing in rwr_il has to change on this PC.
+Steps:
+1. Between two sessions. Ask the person at the station before step 3: it restarts APE, and a restart stops every launch APE started. No policy may be running, no demo may be being recorded or saved, and no *Transfer*, *Clear* or evaluation upload job may be running.
+2. In `~/Projects/rwr_system`: `git status --short`. If it lists changes to tracked files under `ape_ui/`, `src/`, `experiments/` or `CLAUDE.md`, stop and report them (blocked); do not commit, stash or discard them. Note the branch and commit (`git status -sb`, `git log -1 --oneline`). Then `git fetch origin && git switch task-command`. `git status -sb` must show `## task-command...origin/task-command` and `ls ape_ui/target.py src/common/task_command.py` must find both files; if not, `git switch main` and stop (blocked).
+3. Environment checks, in the pixi environment of `~/rwr_humble_ws`:
+   - `pixi run python -c "from faive_system.src.common.task_command import parse_colour; print(parse_colour('Pick the BLUE cube'))"` must print `blue`.
+   - `readlink -f ~/rwr_humble_ws/install/experiments/share/experiments/cfgs/logger/datacollection_right.yaml` must point into `~/Projects/rwr_system/`. If it is a plain file instead, run `colcon build --symlink-install --packages-select experiments logger` and check again.
+   - `grep -c task_description ~/rwr_humble_ws/install/experiments/share/experiments/cfgs/logger/datacollection_right.yaml` must print 3.
+   If one fails: `git switch main`, restart APE, stop (blocked).
+4. Restart APE (`~/Projects/rwr_system/ape_ui/run.sh`, with its full path) and reload the page (Ctrl+Shift+R). Check: the Operate card has *Target command (bonus 2.3)* above *Demo labels*, set to *Off*; `curl -s localhost:8765/api/status | python3 -c "import json,sys; print('target' in json.load(sys.stdin)['features'])"` prints `True`.
+5. Start the station launch and a new test session (e.g. `s94_<date>_test`). The following recordings move the robot: only with the usual two people, one at the stop button. Keep every test demo short (10–40 s).
+   a. Panel **off**: record one demo of about 10 s and save it. In another terminal with the station's ROS environment (`ROS_DOMAIN_ID=7`, `RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`, `CYCLONEDDS_URI=file://$HOME/Projects/rwr_system/ape_ui/cyclonedds.xml`): `ros2 topic info /task_description` shows no publisher from APE.
+   b. Switch the panel **on**, mode *Manual*. The field says "no target: choose a colour"; *Start teleop + recording* must be refused with a message about the missing target.
+   c. Press key 2 (or the *blue* button): the field turns blue. `ros2 topic hz /task_description` shows about 5 Hz, `ros2 topic echo --once /task_description` shows `data: blue`. The *Off* button must be refused while recording (try it during d).
+   d. Record a demo of about 30 s: start on blue, press key 3 (yellow) at about 10 s, *Next random* (key N) at about 20 s, then stop and save. The line under the field lists the changes during the recording.
+   e. Mode *Random*, untick *In arena* for blue: press N about ten times; only red and yellow may appear. Save or discard a demo and check that a new target is picked by itself.
+6. Check the two saved files in the pixi environment (raw folder `~/rwr_humble_ws/data/raw/<test session>/`; the first demo is the panel-off one):
+   ```bash
+   pixi run python - <<'PY'
+   import glob, json, h5py, sys
+   sys.path.insert(0, "/home/" + __import__("getpass").getuser() + "/Projects/rwr_system/src/logger")
+   from syncronize_data import sample_and_sync_h5
+   import yaml
+   cfg = yaml.safe_load(open(glob.glob("/home/*/Projects/rwr_system/experiments/cfgs/logger/datacollection_right.yaml")[0]))
+   for f in sorted(glob.glob("/home/*/rwr_humble_ws/data/raw/s94_*/*.h5")):
+       meta = json.load(open(f[:-3] + ".meta.json"))
+       with h5py.File(f) as h:
+           g = h.get("/task_description")
+           texts = [g[k][()] for k in sorted(g, key=int)] if g else []
+       print(f.rsplit("/", 1)[1], "| messages:", len(texts), "| first/last:", texts[:1], texts[-1:], "| meta task_command:", meta.get("task_command", {}).get("changes"))
+       if texts:
+           sample_and_sync_h5(cfg["keys_and_topics"], cfg["topics_and_types"], f, "/tmp/tc_check.h5", 10, False, None)
+           with h5py.File("/tmp/tc_check.h5") as p:
+               x = p["observations/task_onehot"][:]
+               print("   frames", len(x), "| frames per class (red, blue, yellow):", x.sum(0).tolist(), "| changes at frames:", [i for i in range(1, len(x)) if (x[i] != x[i - 1]).any()])
+   PY
+   rm -f /tmp/tc_check.h5
+   ```
+   Expected: the panel-off demo has 0 messages and no `task_command` in its meta; the 30 s demo has about 150 messages, `task_command.changes` with 3 entries (start blue, manual yellow at about 10 s, random at about 20 s), and the frame counts and change frames match those times (10 frames per second). Adjust the session pattern `s94_*` if the test session has another number.
+7. Restart APE once more (ask the person first). The panel must come back in the state it was left in (on/off, mode, *In arena*), and *After stopping a recording* must still show its old choice.
+8. Existing policies still run (the inference node changed). Ask the person first: the policy launch moves the hand to neutral. Stop the station launch, start the newest previewed checkpoint in card 4 **in preview**, press *Start policy* for about 20 s, then *Stop policy*. The Live view must show the policy's outputs (dashed line) as before, the launch log must show no "target command" lines, and card 4 must not say *Takes the target-colour command*. Do it once with the Target panel off and once with it on. Stop the launch.
+9. Press *Discard* on every demo of the test session, so none of them enters a dataset. Then, with the person's OK, *Clear transferred demos* for the test session only.
+10. If any step fails, or APE behaves differently from `main` with the panel off: stop, ask the person, `git switch main && git merge --ff-only origin/main`, restart APE, and report what happened. Leave the test session's files as they are.
+11. If everything passed: stay on `task-command` (with the panel off it behaves like `main`). Tell the person: switch the panel on only for bonus-subtask recordings; change the target only with the hand empty, right after a release, and wait about a second before reaching; both gloves are worn, so the second person presses the keys. Those recordings only get `observations/task_onehot` on the Training machine once its after-transfer step syncs with this branch (that is the Training machine's part, not this PC's).
+Report back in `ROBOT_PC_STATE.md`:
+- the branch and commit before step 2, and the commit of `task-command` used;
+- the results of steps 3, 4, 5a–e, 7 and 8 (pass or what happened), and the output of step 6;
+- whether the live view, the stream rates or the arm stalled during any recording;
+- if step 10 was needed: what failed and which branch APE runs on now;
+- anything blocked, and why.

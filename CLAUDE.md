@@ -47,7 +47,7 @@ Course rules that constrain the work:
 - Two people must be present whenever the robot moves, one at the stop button.
 - Data may not be shared between teams.
 - The external camera must not be moved; other teams use the same station.
-- Franka end-effector parameters in Franka Desk are not saved by Desk. They must be identical at collection and inference, so screenshot them after any change.
+- Franka end-effector parameters in Franka Desk are not saved by Desk. They must be identical at collection and inference, so screenshot them after any change. The team's values are in `ape_ui/franka_standard.json`; APE shows a red box when the robot differs and can set the end-effector frame, stiffness frame and load back (`ape_ui/franka_config.py`, since 2026-11-28, after a day of policy runs with a 10.34 cm offset set in Desk; who set it is unknown).
 - Clear processed data off the Robot PC after each session.
 - Minimum observation set: wrist image, workspace image, end-effector pose (position + quaternion), hand joint states.
 
@@ -161,7 +161,7 @@ Images are sampled by nearest timestamp; poses are interpolated linearly with sl
 - Actions are published on `/policy_inference/actions_arm` and `/policy_inference/actions_hand` always, and relayed to the real controllers unless `preview:=true`. Use preview first with a new checkpoint.
 - Commands on `/model_inference_command`: `start`, `stop`, `reset`, `init_arm`, `quit`.
 - `init_arm` only works with `allow_arm_init:=true` and `arm_init_pose:=[x,y,z,qx,qy,qz,qw]` (unit quaternion, `world` frame). It moves at most 2 mm and 0.015 rad per step and times out after 90 s.
-- Every run is logged to `inference_logs/<run>-<ckpt>/<time>.hdf5`, relative to the launch directory.
+- Every run is logged to `inference_logs/<run>-<ckpt>/<time>.hdf5`, relative to the launch directory. The logs hold every step's input images (about 1.4 GB per minute). Since 2026-11-28 APE's *Upload to the Training machine* (`ape_ui/eval_upload.py`) deletes a run's log once the run is verified there with its `policy_log.h5` (the log without images); preview starts are not deleted.
 - The chunk-to-action strategy (temporal ensembling and its parameters) lives in the training config saved next to the checkpoint, under `algo_cfg.policy_cfg.policy_aggregator_cfg`. Editing that `config.yaml` on the Robot PC changes it without retraining.
 
 ## Known gaps and traps

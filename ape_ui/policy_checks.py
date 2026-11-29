@@ -324,7 +324,18 @@ class Policies:
             groups = Counter(k for k in (_ee_key(d["meta"].get("end_effector_parameters") or {}) for d in with_meta) if k)
             now = live.get("ee_params")
             if not groups:
-                return add("ee", title, "warn", "The demos have no recorded end-effector parameters to compare with. Compare Franka Desk with your screenshot by hand.")
+                # The demos' settings files are not on this PC (the usual case for a pulled policy). Until 2026-11-28 this
+                # was only a warning, and a 10 cm end-effector offset went unnoticed: compare with the station's standard.
+                import franka_config
+                state = franka_config.check(now)
+                if state["state"] == "ok":
+                    return add("ee", title, "ok", f"The values on the robot now (hand mass {now['m_ee']:.2f} kg) are the station's standard ones "
+                               "(franka_standard.json). The demos' own recorded values are not on this PC.")
+                if state["state"] == "bad":
+                    return add("ee", title, "bad", "The values on the robot differ from the station's standard ones: "
+                               + "; ".join(f"{d['label']}: standard {d['standard']}, now {d['now']}" for d in state["differences"])
+                               + ". The arm then reports a different hand pose than in the demos. Use the red box at the top of the page.")
+                return add("ee", title, "warn", state["text"] + " The demos have no recorded end-effector parameters either.")
             if not now or _ee_key(now) is None:
                 return add("ee", title, "warn", "The Franka controller is not running, so the values set in Franka Desk cannot be read. "
                            "Start the controller (section 1); this check then repeats by itself.")

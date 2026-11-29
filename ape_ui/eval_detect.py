@@ -6,12 +6,17 @@ around it. A cube put on a surface slides back onto the floor. On the surface of
 cube is hard to see (red on red), so the detector does not look for it there. It follows the cube
 where it stands out, on the floor, and counts a placement when the cube
 
-    1. reaches the surface of its own colour: it is seen right at the edge of the floor next to
-       that surface, or it leaves the floor there while moving towards the surface and comes back
-       there, and
+    1. reaches the surface of its own colour. Any of these counts as that:
+         - it is seen right at the edge of the floor next to that surface;
+         - it leaves the floor there while moving towards the surface and comes back there;
+         - the hand hides it on the way to the surface and it comes out again near the surface
+           (blue: the surface is at the far end and the arm covers that end of the floor);
+         - it is carried up close to the surface while still seen (yellow: the surface is at the
+           near end, so the cube is in front of the hand instead of behind it), and
     2. within 3 seconds is back on the floor away from the surface, either shooting away from it
        while mostly uncovered (in the hand it is mostly hidden) or staying in one place, and not
-       on the spot where it lay before (then the hand only covered it).
+       on the spot where it lay before (then the hand only covered it). After the last two ways
+       of reaching the surface only shooting away counts, with more of the cube uncovered.
 
 Only the surface of the cube's own colour is looked at: a cube put on another surface is simply
 not counted.
@@ -23,8 +28,9 @@ The same rule runs in two ways. After a run, on the whole video: the arena is ta
 spread over all of it. Live, frame by frame: the arena is taken from the frames seen so far and
 refreshed as the run goes on, and the cube's usual size is the one seen so far.
 
-Built and checked on the red-cube demos only (see README): blue and yellow cubes, daylight, and how
-often a failed attempt is counted by mistake are not known yet.
+Built on the red-cube demos; blue and yellow added on 2026-11-28 from the single-relocation demos
+of s11 to s16 and the first policy runs with those cubes (see README for what was checked).
+Daylight, and how often a failed attempt is counted by mistake, are not known yet.
 """
 import json
 import struct
@@ -39,7 +45,7 @@ FPS = 10.0
 COLOURS = {
     "red": {"hue": [(0, 8), (172, 180)], "s": 150, "v": 70},
     "blue": {"hue": [(95, 128)], "s": 120, "v": 50},
-    "yellow": {"hue": [(21, 32)], "s": 215, "v": 185},   # the wooden floor has hue 18, but is darker and less saturated
+    "yellow": {"hue": [(21, 32)], "s": 200, "v": 130},   # the wooden floor has hue 16 to 19 and is less saturated; the cube's shaded sides go down to value 140
 }
 WOOD = {"hue": [(13, 22)], "s": 110, "v": 60, "v_max": 215}
 MIN_AREA, MAX_AREA = 150, 9000   # the cube covers about 3000 pixels when nothing hides it
@@ -52,7 +58,12 @@ FREE = 18                   # px: a cube lying on the floor is at least this far
 MOVED = 8                   # px between where a cube seen at the edge touched and where it ended up
 AREA_FREE = 0.35            # of its usual size: a cube lying free shows at least this much; in the hand it is mostly hidden
 SAME_SPOT = 10              # px: ending up this close to where it lay before is not a placement (the hand only covered it)
-SLIDE_PX, SLIDE_FRAMES = 30, 4   # sliding: this far away from the surface within this many frames (the hand carries at about 13 px per frame)
+SLIDE_PX, SLIDE_FRAMES = 30, 8   # sliding: this far away from the surface within this many frames (from the far surface a cube rolls back at 6 px per frame)
+EMERGE, EMERGE_GAP = 70, 5  # px, frames: the hand hid the cube on its way to the surface for at least this long, and it comes out again this close to the surface
+APPROACH_PX, APPROACH_FRAMES = 8, 8   # coming closer to the surface: by this much within this many frames
+EMERGE_NEARER = 30          # px: or it comes out this much nearer to the surface than it went in
+CLOSE = 25                  # px: a cube carried this close to the surface while still seen (yellow: it is in front of the hand, not hidden by it)
+AREA_EMERGED = 0.5          # of its usual size: a cube that came out like that must show this much while it slides away
 REST_PX, REST_SEEN, REST_FRAMES = 12.0, 5, 8   # staying in one place: seen REST_SEEN times in REST_FRAMES frames, all within REST_PX
 CONFIRM_S = 3.0             # how soon after being at the surface the cube must be back on the floor
 MIN_BETWEEN_S = 2.5         # two placements cannot follow each other faster (the fastest in the teleoperated demos: 3.1 s)
@@ -171,7 +182,7 @@ class Counter:
 
     def __init__(self, fps=FPS, trace=None):
         self.fps, self.tr, self.placed = fps, [], []
-        self.touch = None            # (frame, x, y, seen at the edge) of the last time the cube was at the surface
+        self.touch = None            # (frame, x, y, seen at the edge, only sliding away confirms it) of the last time the cube was at the surface
         self.last = None             # the frame in which the cube was last seen
         self.lay = self.lay_before = None   # where the cube last stayed in one place; the same, as it was when it reached the surface
         self.last_event = -1e9
@@ -184,6 +195,11 @@ class Counter:
 
     def _step(self, i, j):
         return np.hypot(self.tr[i][0] - self.tr[j][0], self.tr[i][1] - self.tr[j][1])
+
+    def _approached(self, i, dist):
+        """Was the cube, seen in frame i, coming closer to the surface in the frames before?"""
+        before = [j for j in range(max(0, i - APPROACH_FRAMES), i) if self.tr[j] is not None]
+        return bool(before) and max(dist(self.tr[j]) for j in before) - dist(self.tr[i]) >= APPROACH_PX
 
     def _stays(self, i, first):
         window = [j for j in range(max(first, i - REST_FRAMES + 1), i + 1) if self.tr[j] is not None]
@@ -208,13 +224,20 @@ class Counter:
         counted = False
         d, fresh, last = dist(p), self.touch is None, self.last
         if d <= TOUCH:
-            self.touch = (i, p[0], p[1], True)
+            self.touch = (i, p[0], p[1], True, False)
             self.note(i, "at edge")
         elif last is not None and i - last > 1 and dist(tr[last]) <= LEAVE and d <= (NEAR_LONG if i - last > LONG_GAP else NEAR):
-            before = [j for j in range(max(0, last - 4), last) if tr[j] is not None]   # gone at the surface and back there:
-            if before and dist(tr[before[0]]) - dist(tr[last]) >= 8:                   # onto it, if the cube was approaching it when it went
-                self.touch = (i, p[0], p[1], False)
+            if self._approached(last, dist):   # gone at the surface and back there: onto it, if the cube was approaching it when it went
+                self.touch = (i, p[0], p[1], False, False)
                 self.note(i, "gone and back", "last seen", last)
+        elif last is not None and i - last >= EMERGE_GAP and d <= EMERGE and d < dist(tr[last]) and self.touch is None:
+            # hidden while it was carried towards the surface, and out again near it: on the surface if it now slides away
+            if self._approached(last, dist) or dist(tr[last]) - d >= EMERGE_NEARER:
+                self.touch = (i, p[0], p[1], False, True)
+                self.note(i, "came out near the surface", "last seen", last)
+        if d <= CLOSE and (self.touch is None or self.touch[4]) and self._approached(i, dist):
+            self.touch = (i, p[0], p[1], False, True)   # carried up to the surface and still seen (a yellow cube in front of the hand): on it if it now slides away
+            self.note(i, "close to the surface")
         touch = self.touch
         if touch is not None and fresh:
             self.lay_before = self.lay
@@ -224,8 +247,8 @@ class Counter:
             self.lay = (p[0], p[1])
         if touch is not None and i > touch[0] and d >= FREE and touch[0] / fps - self.last_event >= MIN_BETWEEN_S:
             since = [j for j in range(touch[0], i) if tr[j] is not None]
-            slid = p[2] >= AREA_FREE * typical and any(i - j <= SLIDE_FRAMES and d - dist(tr[j]) >= SLIDE_PX for j in since)
-            stayed = self._stays(i, touch[0] + 1)
+            slid = p[2] >= (AREA_EMERGED if touch[4] else AREA_FREE) * typical and any(i - j <= SLIDE_FRAMES and d - dist(tr[j]) >= SLIDE_PX for j in since)
+            stayed = not touch[4] and self._stays(i, touch[0] + 1)
             same = self.lay_before is not None and np.hypot(p[0] - self.lay_before[0], p[1] - self.lay_before[1]) <= SAME_SPOT
             if slid or stayed:
                 self.note(i, "back on the floor", "slid" if slid else "stayed", "same spot" if same else "")

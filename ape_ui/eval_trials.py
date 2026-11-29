@@ -23,6 +23,7 @@ feed_frame(), so it can be tested without the robot (tests/test_eval.py, tests/t
     python eval_trials.py migrate <data>/eval    move runs of the old flat layout into the grouped one
     python eval_trials.py csv <data>/eval        write trials.csv again from the trial.json files
 """
+import franka_config
 import csv
 import json
 import os
@@ -64,7 +65,8 @@ PREVIEW_ARGS = ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pre
 NICE = ["nice", "-n", "10"] if shutil.which("nice") else []   # encoders never take the CPU from the policy
 TRIAL_ID = re.compile(r"^\d{8}-\d{6}(_\d+)?$")
 CSV_FIELDS = ["id", "started", "run", "ckpt", "algo", "dataset", "duration_s", "end_reason", "placed", "placed_180", "counted_live", "recounted",
-              "seconds_per_cube", "auto_still_s", "auto_hand_closings", "predict_ms", "dropped_steps", "note", "folder"]
+              "seconds_per_cube", "auto_still_s", "auto_hand_closings", "predict_ms", "dropped_steps", "note", "folder",
+              "ee_offset_cm", "franka_standard"]   # from the stored robot settings (franka_config.py), added 2026-11-28 at the end
 
 
 def _name(text, fallback):
@@ -695,7 +697,8 @@ class EvalTrials:
                    "counted_live": len(t["live"]["placed"]) if t.get("live") else "",
                    "recounted": len((t.get("detection") or {}).get("placed") or []) if (t.get("detection") or {}).get("state") == "done" else "",
                    "auto_still_s": auto.get("still_s", ""), "auto_hand_closings": auto.get("hand_closings", ""),
-                   "predict_ms": timing.get("predict_ms", ""), "dropped_steps": timing.get("dropped_total", "")}
+                   "predict_ms": timing.get("predict_ms", ""), "dropped_steps": timing.get("dropped_total", ""),
+                   **franka_config.summary((t.get("station") or {}).get("end_effector_parameters"))}
             rows.append({k: ("" if row.get(k) is None else row.get(k)) for k in CSV_FIELDS})
         tmp = self.folder / "trials.csv.tmp"
         with open(tmp, "w", newline="") as f:

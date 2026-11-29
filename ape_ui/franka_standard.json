@@ -1,0 +1,11 @@
+{
+ "about": "The Franka end-effector and load settings used for every demo since s01 (2026-11-21) and every policy run up to 2026-11-26. Read by franka_config.py. Transforms are 4x4, column by column.",
+ "m_ee": 1.33,
+ "f_x_cee": [0.02, -0.02, 0.05],
+ "i_ee": [0.001, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.001],
+ "f_t_ee": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+ "ee_t_k": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+ "m_load": 0.0,
+ "f_x_cload": [0.0, 0.0, 0.0],
+ "i_load": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+}

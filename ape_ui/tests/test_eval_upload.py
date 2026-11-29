@@ -37,6 +37,32 @@ def node_log(path, steps=40, chunk=10, every=5):   # as experiments/model_infere
             f.create_dataset(f"step_{i}/dbg/aggr_mask_actions_arm", data=rng.random((1, n, chunk)) > 0.5)
             if i % every == 0: f.create_dataset(f"step_{i}/dbg/step_raw_actions_arm", data=rng.normal(size=(1, chunk, 7)).astype(np.float32))
 
+def grouped_run(ev, rel, logname=None):
+    d = ev / rel; d.mkdir(parents=True)
+    for name in ("oakd_front_view.mp4", "oakd_wrist_view.mp4", "signals.h5"): (d / name).write_bytes(os.urandom(2000))
+    t = {"id": d.name, "started": "x", "run": rel.split("/")[0], "ckpt": "checkpoints/best_model.pth", "events": [], "duration_s": 10.0, "result": {"placed": 0}}
+    if logname: t["inference_log"] = logname
+    (d / "trial.json").write_text(json.dumps(t, indent=1)); return d
+
+def deletion_guards():   # when the full inference log is kept
+    import h5py, numpy as np
+    tmp = Path(tempfile.mkdtemp(prefix="ape_eval_del_")); data, dest, ws = tmp / "data", tmp / "training_machine", tmp / "ws"; ev = data / "eval"
+    a = "inference_logs/Curie_x-best_model/20261125-130000.hdf5"; b = "inference_logs/Curie_x-best_model/20261125-131000.hdf5"
+    grouped_run(ev, "Curie_x/best_model/20261125-130000", a); node_log(ws / a)
+    rb = grouped_run(ev, "Curie_x/best_model/20261125-131000", b); node_log(ws / b)
+    U.make_policy_log(ws / b, rb / U.POLICY_LOG)
+    with h5py.File(ws / b, "a") as f: f.create_dataset("step_40/actions/actions_arm", data=np.zeros(7, np.float32))   # the log has a step more
+    outside = tmp / "elsewhere.hdf5"; node_log(outside); grouped_run(ev, "Curie_x/best_model/20261125-132000", str(outside))
+    stray = ws / "inference_logs/Curie_x-best_model/20261125-125000.hdf5"; node_log(stray)   # a preview start: no run names it
+    check("upload with --keep-inference-logs succeeds", U.main(["--data", str(data), "--local-dest", str(dest), "--rsync", RSYNC, "--log-root", str(ws), "--keep-inference-logs"]) == 0)
+    check("--keep-inference-logs keeps the log", (ws / a).is_file())
+    check("upload succeeds", upload(data, dest) == 0)
+    check("a verified run's log is deleted", not (ws / a).exists())
+    check("a log with another step count than policy_log.h5 is kept", (ws / b).is_file())
+    check("a log outside <log-root>/inference_logs is kept", outside.is_file())
+    check("a log no run names is kept, and so its folder", stray.is_file())
+    shutil.rmtree(tmp)
+
 def main():
     tmp = Path(tempfile.mkdtemp(prefix="ape_eval_upload_")); data, dest = tmp / "data", tmp / "training_machine"
     ev = data / "eval"
@@ -45,7 +71,7 @@ def main():
     old_run(ev, "20261125-115017", "Avogadro_20261123-224214_s01s02s03_v1_act", "checkpoints/best_model.pth")
     logname = "inference_logs/Avogadro_20261123-224214_s01s02s03_v1_act-best_model/20261125-115017.hdf5"   # this run's inference log is still there
     t = json.loads((ev / "20261125-115017/trial.json").read_text()); t["inference_log"] = logname; (ev / "20261125-115017/trial.json").write_text(json.dumps(t, indent=1))
-    node_log(tmp / "ws" / logname); log_bytes = (tmp / "ws" / logname).read_bytes()
+    node_log(tmp / "ws" / logname); log_copy = tmp / "log_copy.hdf5"; shutil.copy(tmp / "ws" / logname, log_copy)   # the upload deletes the original once verified
     (ev / "20261125-120000").mkdir(); (ev / "20261125-120000" / "oakd_front_view.mp4").write_bytes(b"half")   # a run that was never saved
     T = E.EvalTrials(ev, ("oakd_front_view", "oakd_wrist_view"))
     check("old flat runs are listed before the move", len(T.trials()) == 3)
@@ -85,7 +111,7 @@ def main():
     pl = ev / "Avogadro_20261123-224214_s01s02s03_v1_act/best_model/20261125-115017/policy_log.h5"
     check("policy_log.h5 is written for the run with an inference log, and only for it", pl.is_file() and len(list(ev.glob("*/*/*/policy_log.h5"))) == 1)
     check("policy_log.h5 arrived on the Training machine", (dest / "eval" / pl.relative_to(ev)).read_bytes() == pl.read_bytes())
-    with h5py.File(pl) as f, h5py.File(tmp / "ws" / logname) as src:
+    with h5py.File(pl) as f, h5py.File(log_copy) as src:
         check("images are left out, the other observations kept", sorted(f["observations"]) == ["qpos_hand", "qpos_hand_step"] and "wrist_view_images" in f.attrs["left_out_images"])
         check("actions of all steps, unchanged", f["actions/actions_arm"].shape == (40, 7) and all(np.array_equal(f["actions/actions_arm"][i], src[f"step_{i}/actions/actions_arm"][()]) for i in range(40)))
         check("predicted chunks only for the steps in which the model ran", list(f["dbg/step_raw_actions_arm_step"][:]) == list(range(0, 40, 5)) and np.array_equal(f["dbg/step_raw_actions_arm"][3], src["step_15/dbg/step_raw_actions_arm"][()]))
@@ -93,7 +119,8 @@ def main():
         check("the growing ensembling buffer keeps its real shape per step", f["dbg/aggr_buffer_actions_arm"].shape == (40, 1, 8, 10, 7) and list(shp[0]) == [1, 1, 10, 7] and list(shp[39]) == [1, 8, 10, 7])
         check("buffer and mask values unchanged", all(np.array_equal(f[f"dbg/{k}"][i][:, :shp[i][1]], src[f"step_{i}/dbg/{k}"][()]) for i in (0, 7, 39) for k in ("aggr_buffer_actions_arm", "aggr_mask_actions_arm"))
               and bool(np.isnan(f["dbg/aggr_buffer_actions_arm"][0][:, 1:]).all()))
-    check("the node's own log is untouched", (tmp / "ws" / logname).read_bytes() == log_bytes)
+    check("the node's full log is deleted after the verified upload, with its empty folder", not (tmp / "ws" / logname).parent.exists())
+    check("the status file records the deletion", "inference_log_deleted" in U.read_status(ev)["runs"]["20261125-115017"])
     time.sleep(0.05); T.update("20261125-114543", {"note": "corrected after the upload"})
     st = U.states(ev, T.trials())
     check("a note changed after the upload shows as changed", st["20261125-114543"] == "changed" and list(st.values()).count("uploaded") == 3, str(st))
@@ -109,6 +136,7 @@ def main():
     check("and it was not overwritten", video.read_bytes().endswith(b"x"))
     check("nothing was deleted here", len(T.trials()) == 4 and (want / "oakd_front_view.mp4").is_file())
     shutil.rmtree(tmp)
+    deletion_guards()
     print("\n" + ("ALL PASSED" if not FAILED else f"{len(FAILED)} FAILED: " + "; ".join(FAILED)))
     return 1 if FAILED else 0
 

@@ -126,9 +126,11 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
    - **Each demo is copied as soon as it is encoded** (also in the background, before the next encode): only that
      demo's archive files (about 350 MB for a 3-minute demo) are copied and verified, plus `manifest.csv`, and the
      after-transfer step is started on the Training machine (`archive_job.py transfer --no-encode --demo <demo>`).
-     It is suspended during a recording like the encode. It takes demos never verified before; a copy that did not
-     verify (network down, a file that differs there) is tried again after 10 min, at most 3 times per APE run,
-     then left to *Transfer new demos*. Needs `archive_host`; off with `"archive_copy_each_demo": false` in
+     It is suspended during a recording like the encode. It takes demos never sent before: no check yet, or only
+     checks made before any transfer sent them (`verified.copied` false in the demo's status, e.g. a *Clear* that ran
+     while the demo still waited to be encoded; since 2026-11-28, before that such a demo was never copied). A copy
+     that did not verify (network down, a file that differs there) is tried again after 10 min, at most 3 times per
+     APE run, then left to *Transfer new demos*. Needs `archive_host`; off with `"archive_copy_each_demo": false` in
      `station.json`. So at the end of a session usually nothing is left to copy.
    - *Discard* (next to *View*) sets `keep` to `discard` in `manifest.csv`; *Undo* sets it back to `keep`. A
      discarded demo is not encoded, copied or checked (an encode of it in progress stops), and *Clear* deletes its raw
@@ -252,9 +254,12 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      mask in every step), gzip-compressed, one array per key over all steps. About 1 to 5 MB per
      minute, depending on the chunk length (estimated with rwr_il's ensembling code and made-up
      chunks; not yet made from a real log). The node's own log in `inference_logs/` (about
-     1.4 GB per minute, nearly all of it the images) is not changed, not sent and not deleted;
-     once a run has its `policy_log.h5`, only the network's input images are left that are
-     nowhere else. A run whose inference log is gone is uploaded without `policy_log.h5`.
+     1.4 GB per minute, nearly all of it the images) is not sent. Since 2026-11-28 the upload
+     **deletes it from this PC** once the run is verified on the Training machine with its
+     `policy_log.h5` (same step count as the log); only the network's input images are lost.
+     Logs that no evaluated run names (preview starts) are never touched. To keep the logs, run
+     `eval_upload.py` by hand with `--keep-inference-logs`. A run whose inference log is gone is
+     uploaded without `policy_log.h5`.
    - *Evaluated runs* lists each run with its time, cubes placed, cubes placed in the first 3:00
      (what the course counts; for runs of 3:00 or more) and the seconds per cube.
    - *Open* shows one run: the times of the placements counted, the two videos to check them, −
@@ -271,8 +276,24 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      helper does (the arena is taken from the last 30 s only), the demos give the same numbers
      and times, except one 3 minute demo: 19 instead of 20. In that demo the robot pushed the
      arena about 3 cm aside during the run. Not known: how often a failed attempt of a policy
-     is counted by mistake (the demos hold almost no failures), blue and yellow cubes,
-     daylight. A cube put on another surface is simply not counted.
+     is counted by mistake (the demos hold almost no failures), daylight. A cube put on another
+     surface is simply not counted.
+     **Blue and yellow (2026-11-28).** The first rule missed about a third of them: a blue cube
+     is hidden by the arm at the far surface and rolls back slowly, a yellow cube stays in front
+     of the hand and its shaded sides were below the old colour threshold. Added: two more ways
+     of "reaching the surface" (hidden on the way and out again near it; carried close to it
+     while still seen), a slower slide, a wider yellow threshold. Checked on the videos on the
+     Robot PC: of the single-relocation demos of s11 to s16, 20 of 20 usable blue ones give one
+     placement (one gives 2: the cube lay at the blue edge at the start) and 22 of 22 usable
+     yellow ones; 4 demos cannot be used (they end before the release, the cube is barely seen,
+     or the file is broken). The 20 red demos of `s01_v1` still give one each. In the policy
+     runs of 2026-11-28 the rule finds 9 placements the old one missed (red ones too); each was
+     looked at in the video: 8 are placements, one (Hawking `20261128-162932`, 99.4 s) is a cube
+     dropped at the edge of the red surface that rolled back, a matter of judgement. Counted the
+     live way, the same videos give the same numbers except for a placement in the first
+     seconds of some runs (the arena is not known well yet) and the yellow run of Hamilton
+     (0 instead of 1). Not handled: a run in which the cube colour is swapped or the arena is
+     turned (Heisenberg `20261128-164510`): one colour and, after the run, one arena per run.
    - *Measured automatically* (arm and hand motionless for 5 s or more, number of hand closings,
      arm path) is read from the signals by fixed rules in `eval_trials.py`, for information.
    - A live policy started outside the page (`ros2 topic pub`) is recorded as well, without its
@@ -287,6 +308,26 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
 
 The top card shows the robot state in words, with the recovery steps when the arm is in
 reflex or user-stopped.
+
+## Franka end-effector settings (red box)
+
+`franka_standard.json` holds the end-effector and load values used for every demo: hand mass 1.33 kg,
+centre of mass 2 / −2 / 5 cm, flange-to-end-effector offset 0, no load. Whenever the robot reports other
+values, a red box at the top of the page lists them. Do not record or run a policy then: on 2026-11-28
+an offset of 10.34 cm, left in Franka Desk, made every policy run of the day worse.
+
+*Set standard values* corrects the end-effector frame, the stiffness frame and the load through the
+controller. It only works while no launch runs and the black stop button is pressed, because the
+reported hand pose jumps when the frame changes. Afterwards release the button and press *Restart
+controller*. Hand mass, centre of mass and inertia can only be changed in Franka Desk (Settings, End
+effector); the box says which. The correction does not change Desk, so also set the values there.
+Code: `franka_config.py`; test: `tests/test_franka_config.py` (with `MOCK_FRANKA=offset` for the mock station).
+
+To look back: `data/franka_config_log.csv` gets a row whenever the robot's values change (while APE and the
+controller run), with the time APE first saw the change and whether it came from Desk (`f_t_ne_cm`) or from the
+controller (`ne_t_ee_cm`, `ee_t_k_cm`). Each evaluated run's `trial.json` holds the values at its start and end,
+the comparison with the standard, and all parameters of the controller's nodes (`station.controller`);
+`trials.csv` has the columns `ee_offset_cm` and `franka_standard`.
 
 ## Stopping
 

@@ -42,6 +42,7 @@ from eval_trials import EvalError, EvalTrials, LiveTracker
 import eval_upload
 from background import Background
 from target import Target, TargetError, update_settings
+import franka_config
 WORKSPACE = Path(os.environ.get("RWR_WS", Path.home() / "rwr_humble_ws"))
 DATA = WORKSPACE / "data"  # raw/<session>/, processed/<session>_10hz/, datasets/<version>/, manifest.csv
 RAW = DATA / "raw"
@@ -60,6 +61,7 @@ try:   # runs saved in the old flat layout move into <policy run>/<checkpoint>/<
               + ("".join("\n  " + p for p in _problems)), flush=True)
 except Exception as exc:
     print(f"Evaluated runs: the old folder layout could not be moved: {type(exc).__name__}: {exc}", flush=True)
+franka_log = franka_config.ChangeLog(DATA / "franka_config_log.csv")   # a row whenever the robot's end-effector settings change
 live = LiveTracker(CAMERAS[0])   # counts placed cubes from the workspace camera while a policy launch runs
 
 ROS_ENV = {"ROS_DOMAIN_ID": os.environ.get("APE_ROS_DOMAIN_ID", "7"), "RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp",
@@ -79,6 +81,7 @@ HAND_SETTLE_S = 1.0  # "Start teleop + recording": time for the fingers to reach
 CENTER_POS = (0.45, 0.0, 0.40)  # must match the teleop node's center_position parameter
 
 NUC_HOST = "paco"
+FRANKA_PARAM_SERVICES = f"/{NUC_HOST}/{SIDE}_param_service_server"   # set_tcp_frame, set_stiffness_frame, set_load
 NUC_ENTER_CONTAINER = "cd ~/multipanda_ros2 && ./run"
 # The robot's address is station-specific and must stay out of git (rwr_system/CLAUDE.md). It is kept in
 # static/local/station.json as {"robot_ip": "..."}: "local/" is git-ignored, and the page reads the same file
@@ -547,6 +550,10 @@ class RosMonitor:
         self.move_until = 0.0  # a smooth move started from this page is in progress until then
         self.move_what = ""
         self._clients = {}
+        self._franka_clients = {}
+        self._ee_logged = 0.0
+        self._node = None
+        self.ee_params = None
         self._srv_types = {}
         self._policy_pub = None
         self._task_pub = None
@@ -565,6 +572,7 @@ class RosMonitor:
 
             rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
             node = rclpy.create_node("ape_ui_monitor")
+            self._node = node
 
             def mark(name):
                 self.stamps.setdefault(name, []).append(time.time())
@@ -589,9 +597,15 @@ class RosMonitor:
                 self.ee_params = {
                     "m_ee": float(msg.m_ee), "f_x_cee": [float(v) for v in msg.f_x_cee], "i_ee": [float(v) for v in msg.i_ee],
                     "f_t_ee": [float(v) for v in msg.f_t_ee], "ee_t_k": [float(v) for v in msg.ee_t_k],
+                    # F_T_EE = F_T_NE (Desk only) x NE_T_EE (set at run time): tells where an offset comes from
+                    "f_t_ne": [float(v) for v in msg.f_t_ne], "ne_t_ee": [float(v) for v in msg.ne_t_ee],
                     "m_load": float(msg.m_load), "f_x_cload": [float(v) for v in msg.f_x_cload], "i_load": [float(v) for v in msg.i_load],
                     "read_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                 }
+                now_t = time.time()
+                if now_t - self._ee_logged > 1.0:   # the state arrives up to 1000 times per second
+                    self._ee_logged = now_t
+                    franka_log.note(self.ee_params)   # one row in data/franka_config_log.csv whenever a value changed
 
                 def active(errors):
                     return [f for f in errors.get_fields_and_field_types() if getattr(errors, f) is True]
@@ -714,6 +728,12 @@ class RosMonitor:
             for cam in CAMERAS:
                 node.create_subscription(Image, f"/{cam}/color", on_image(cam), image_qos)
             self._srv_types = {"Trigger": Trigger, "SetBool": SetBool}
+            try:   # the controller's parameter services, for "Set standard values" (franka_config.py)
+                from franka_msgs.srv import SetLoad, SetStiffnessFrame, SetTCPFrame
+                for key, kind in (("tcp", SetTCPFrame), ("stiffness", SetStiffnessFrame), ("load", SetLoad)):
+                    self._franka_clients[key] = node.create_client(kind, f"{FRANKA_PARAM_SERVICES}/{self.FRANKA_SERVICES[key]}")
+            except Exception as exc:
+                print(f"Franka parameter services not available: {type(exc).__name__}: {exc}", flush=True)
             for key, (name, kind) in self.SERVICES.items():
                 self._clients[key] = node.create_client(self._srv_types[kind], name)
             node.create_timer(1.0, on_timer)
@@ -805,6 +825,111 @@ class RosMonitor:
         res = fut.result()
         return bool(res.success), str(getattr(res, "message", ""))
 
+    def controller_snapshot(self, timeout=3.0, budget=20.0):
+        """The parameters of every node of the Franka controller (namespace /paco on the NUC), as they are right now:
+        controller names, gains, limits, whatever those nodes declare. Stored with every evaluated run, so a changed
+        controller setup can be found afterwards. Never raises; what could not be read is listed under "problems"."""
+        out = {"read_at": time.strftime("%Y-%m-%d %H:%M:%S"), "nodes": {}, "problems": []}
+        node = self._node
+        if node is None:
+            out["problems"].append("ROS is not available")
+            return out
+        try:
+            from rcl_interfaces.srv import GetParameters, ListParameters
+            from rcl_interfaces.msg import ParameterType as PT
+
+            def ask(cli, req):
+                if not cli.wait_for_service(timeout_sec=1.0):
+                    return None
+                done = threading.Event()
+                fut = cli.call_async(req)
+                fut.add_done_callback(lambda f: done.set())
+                if not done.wait(timeout):
+                    fut.cancel()
+                    return None
+                return fut.result()
+
+            def value(v):
+                return {PT.PARAMETER_BOOL: lambda: bool(v.bool_value), PT.PARAMETER_INTEGER: lambda: int(v.integer_value),
+                        PT.PARAMETER_DOUBLE: lambda: float(v.double_value), PT.PARAMETER_STRING: lambda: str(v.string_value),
+                        PT.PARAMETER_BOOL_ARRAY: lambda: [bool(x) for x in v.bool_array_value],
+                        PT.PARAMETER_INTEGER_ARRAY: lambda: [int(x) for x in v.integer_array_value],
+                        PT.PARAMETER_DOUBLE_ARRAY: lambda: [float(x) for x in v.double_array_value],
+                        PT.PARAMETER_STRING_ARRAY: lambda: [str(x) for x in v.string_array_value]}.get(v.type, lambda: None)()
+
+            names = sorted({(ns.rstrip("/") + "/" + name) for name, ns in node.get_node_names_and_namespaces()
+                            if ns == f"/{NUC_HOST}" or ns.startswith(f"/{NUC_HOST}/")})
+            if not names:
+                out["problems"].append("no controller node found")
+            t_end = time.time() + budget
+            for full in names:
+                if time.time() > t_end:
+                    out["problems"].append(f"{full}: not read, time budget used up")
+                    continue
+                lc, gc = node.create_client(ListParameters, full + "/list_parameters"), node.create_client(GetParameters, full + "/get_parameters")
+                try:
+                    listed = ask(lc, ListParameters.Request())
+                    if listed is None:
+                        out["problems"].append(f"{full}: parameters not answered")
+                        continue
+                    keys = [k for k in listed.result.names if not k.startswith("qos_overrides")]
+                    got = ask(gc, GetParameters.Request(names=keys)) if keys else None
+                    if keys and got is None:
+                        out["problems"].append(f"{full}: values not answered")
+                        continue
+                    out["nodes"][full] = {k: value(v) for k, v in zip(keys, got.values)} if keys else {}
+                finally:
+                    node.destroy_client(lc), node.destroy_client(gc)
+        except Exception as exc:
+            out["problems"].append(f"{type(exc).__name__}: {exc}")
+        return out
+
+    FRANKA_SERVICES = {"tcp": "set_tcp_frame", "stiffness": "set_stiffness_frame", "load": "set_load"}
+
+    def franka_config(self):
+        """The robot's end-effector settings against franka_standard.json (franka_config.py)."""
+        fresh = bool(self.robot_stamp and time.time() - self.robot_stamp < 2.0)
+        return franka_config.check(self.ee_params if fresh else None)
+
+    def set_franka_standard(self, timeout=8.0):
+        """Set the standard end-effector frame, stiffness frame and load through the controller. Returns what was set.
+        The caller checks that nothing drives the arm: the reported hand pose jumps when the frame changes."""
+        standard, now = franka_config.load_standard(), self.ee_params
+        state = self.franka_config()
+        if state["state"] != "bad" or standard is None or not now:
+            raise ControlError(state.get("text") or "There is nothing to set.")
+        todo = {d["where"] for d in state["differences"]} - {"desk"}
+        if not todo:
+            raise ControlError("The values that differ can only be set in Franka Desk: " + ", ".join(state["desk_only"]) + ".")
+        done = []
+        for key in ("tcp", "stiffness", "load"):
+            if key not in todo:
+                continue
+            cli = self._franka_clients.get(key)
+            if cli is None or not cli.service_is_ready():
+                raise ControlError(f"The controller's {self.FRANKA_SERVICES[key]} service is not available. Is the controller running?")
+            req = cli.srv_type.Request()
+            try:
+                if key == "tcp":
+                    req.transformation = franka_config.tcp_frame(standard, now)
+                elif key == "stiffness":
+                    req.transformation = [float(v) for v in standard["ee_t_k"]]
+                else:
+                    req.mass, req.center_of_mass, req.load_inertia = float(standard["m_load"]), list(standard["f_x_cload"]), list(standard["i_load"])
+            except ValueError as exc:
+                raise ControlError(str(exc))
+            finished = threading.Event()
+            fut = cli.call_async(req)
+            fut.add_done_callback(lambda f: finished.set())
+            if not finished.wait(timeout):
+                fut.cancel()
+                raise ControlError(f"{self.FRANKA_SERVICES[key]} did not answer within {timeout:.0f} s.")
+            res = fut.result()
+            if not res.success:
+                raise ControlError(f"The controller refused {self.FRANKA_SERVICES[key]}: {res.error or 'no reason given'}")
+            done.append(self.FRANKA_SERVICES[key])
+        return done
+
     def policy_command(self, text):
         """Send start, stop, reset or init_arm to the inference node (what `ros2 topic pub /model_inference_command` does)."""
         if self._policy_pub is None:
@@ -863,6 +988,7 @@ class RosMonitor:
             "robot": self.robot if fresh else None,
             "robot_age": age,
             "checks": self.checks,
+            "franka_config": self.franka_config(),
         }
 
 
@@ -1482,7 +1608,7 @@ def status():
         "disk_free_gb": round(usage.free / 1e9, 1),
         "datasets_dir": str(RAW),
         "hf_repo": station.hf_repo(),
-        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "target"],
+        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "franka_config", "target"],
         "background": bg.info(),
         "eval": {**evals.info(), "live": live.info()},
         "time": time.time(),
@@ -1649,7 +1775,7 @@ def policy_command(action, override=False):
         note = operate._torque(True)   # the fingers need power to follow the policy
     if not inference.preview:   # a preview moves nothing, so there is nothing to evaluate
         try:   # recording begins before the policy does, so the first moment is in it; it never keeps the policy from starting
-            evals.begin(_eval_meta(_failed(result)))
+            _eval_begin(_eval_meta(_failed(result)))
         except Exception as exc:
             note = (note + " " if note else "") + f"This run is not being evaluated: {exc}"
     try:
@@ -1775,8 +1901,23 @@ def _eval_meta(failed=()):
         "note": "", "failed_checks": list(failed), "rwr_system_commit": _git_commit(),
         "target_at_start": target.message(),
         "station": {"end_effector_parameters": getattr(monitor, "ee_params", None), "calibration": station.calibration(),
-                    "center_yaw_deg": operate.center_yaw(), "hand_temp_start": monitor.tele.get("hand_temp") if monitor else None},
+                    "center_yaw_deg": operate.center_yaw(), "hand_temp_start": monitor.tele.get("hand_temp") if monitor else None,
+                    # since 2026-11-28: is the robot set up as always, and what the controller on the NUC is running with
+                    "franka_config": monitor.franka_config() if monitor else None, "controller": None},
     }
+
+
+def _eval_begin(meta):
+    """Start recording a run, and read the controller's parameters into its record in the background (it takes seconds)."""
+    trial_id = evals.begin(meta)
+    trial = evals.current
+
+    def work():
+        snap = monitor.controller_snapshot() if monitor else None
+        if trial is not None and isinstance(trial.get("station"), dict):
+            trial["station"]["controller"] = snap   # the same dict that is written to trial.json when the run ends
+    threading.Thread(target=work, daemon=True).start()
+    return trial_id
 
 
 def eval_watch():
@@ -1797,7 +1938,7 @@ def eval_watch():
             if evals.state == "idle":
                 if on and inference.policy_since != seen:   # not started through this page: the first moment is missing
                     seen = inference.policy_since
-                    evals.begin(dict(_eval_meta(), started_outside_page=True))
+                    _eval_begin(dict(_eval_meta(), started_outside_page=True))
                     evals.started(inference.policy_since, inference_log=inference.log_file)
                     live.reset(inference.policy_since)
             elif evals.state == "starting":
@@ -1815,6 +1956,8 @@ def eval_watch():
                     "timing": monitor.policy_timing(window=now - tr["t0"] + 5.0, since=tr["t0"]),
                     "policy_pauses": inference.pauses, "policy_slow_steps": inference.slow, "policy_problems": list(inference.problems),
                     "hand_temp_end": monitor.tele.get("hand_temp"), "live": live.result(),
+                    # read again at the end: differs from station.end_effector_parameters if someone changed it during the run
+                    "end_effector_parameters_end": getattr(monitor, "ee_params", None),
                 })
         except Exception as exc:
             evals.message = f"Evaluation error: {type(exc).__name__}: {exc}"
@@ -1857,7 +2000,7 @@ def eval_list():
 
 @app.post("/api/eval/upload")
 def eval_upload_start():
-    """Copy the evaluated runs to the Training machine and verify them there by checksum (eval_upload.py). Deletes nothing."""
+    """Copy the evaluated runs to the Training machine and verify them there by checksum (eval_upload.py). Deletes nothing there; here it deletes the full inference log of each run verified with its policy_log.h5."""
     if job.running:
         raise HTTPException(409, "Another processing or upload job is still running (card 3).")
     if inference.policy_on or evals.busy:
@@ -1992,6 +2135,28 @@ async def target_control(action: str, request: Request):
     except TargetError as exc:
         raise HTTPException(409, str(exc))
     return {"note": note or "", "target": target.info()}
+
+
+@app.post("/api/franka/standard")
+async def franka_standard():
+    """Set the end-effector frame, stiffness frame and load back to franka_standard.json. Only while the arm is
+    stopped: the reported hand pose jumps (by the offset that was wrong), and a controller that is holding the
+    arm would follow that jump."""
+    if not monitor or not monitor.ok:
+        raise HTTPException(409, "ROS is not available.")
+    if teleop.running or inference.running or mover.running or monitor.commands_flowing or monitor.moving:
+        raise HTTPException(409, "Stop the launch first: nothing may drive the arm while its end-effector frame changes.")
+    mode = (monitor.info()["robot"] or {}).get("mode")
+    if mode not in ("user_stopped", "idle"):
+        raise HTTPException(409, "Press the black stop button first. The reported hand pose jumps when the frame changes, "
+                            "and the controller must not be holding the arm at that moment. Then press this button again.")
+    try:
+        done = await asyncio.to_thread(monitor.set_franka_standard)
+    except ControlError as exc:
+        raise HTTPException(409, str(exc))
+    await asyncio.sleep(0.5)   # the next robot state carries the new values
+    return {"set": done, "franka_config": monitor.franka_config(),
+            "note": "Set: " + ", ".join(done) + ". Release the stop button and press Restart controller."}
 
 
 @app.get("/api/live")

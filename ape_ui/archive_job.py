@@ -36,7 +36,9 @@ starts CMD on the Training machine over ssh once verification is done, without w
 Training machine's ~/rwr_task2/after_transfer.sh detaches itself and runs merge-manifest, the Hugging Face backup and
 the rebuild of the processed files there. If ssh fails it prints one line; the exit code of the transfer is not changed.
 
-Status per demo: <status-dir>/<session>/<demo>.json (APE shows it in the demo list).
+Status per demo: <status-dir>/<session>/<demo>.json (APE shows it in the demo list). Its `verified.copied` says
+whether a transfer has sent the demo's archive (false: only checked, e.g. by `clear` before it was encoded); APE's
+automatic copy takes demos whose check failed while copied is false.
 Plain Python (stdlib); needs rsync on both machines (3.2.3 or newer for --mkpath) and ssh keys without a
 password prompt (BatchMode).
 """
@@ -108,6 +110,10 @@ def record_archive(status_dir, archive_dir, raw_dir, stem, failure=None):
 
 class Job:
     def __init__(self, args):
+        if args.local_dest:
+            # a test's stand-in always wins over a host from station.json: on 2026-11-28 tests/test_background.py
+            # sent its synthetic demos to the real Training machine (and its Hugging Face backup) because --host won
+            args.host = ""
         self.args = args
         self.data = Path(args.data).expanduser()
         self.session = args.session
@@ -119,6 +125,7 @@ class Job:
         self.hf_dir = self.status_dir / "hf"   # copies of the Hugging Face markers from the Training machine
         self.with_processed = not args.no_processed
         self.only = set(args.demo or [])   # --demo: only these demos (transfer and verify)
+        self.sent = set()   # demos whose complete archive this run's transfer sent (verify marks them copied)
         root = args.dest_root
         if args.host:
             # rsync over ssh starts in the remote home directory, so "~/x" and "x" are the same place;
@@ -204,8 +211,12 @@ class Job:
             cmd += ["--ffmpeg", self.args.ffmpeg]
         print("$ " + shlex.join(cmd), flush=True)
         code = subprocess.run(["nice", "-n", "10", *cmd]).returncode
+        tried = {f.stem for f in files}
         for stem in self.stems():
-            record_archive(self.status_dir, self.archive, self.raw, stem)
+            # Only demos this encode tried, or with an archive: a demo saved while it ran is not "not archived" (that
+            # mark made APE's background never encode it; seen in tests/test_background.py on 2026-11-28).
+            if stem in tried or self.archive_summary(stem) is not None:
+                record_archive(self.status_dir, self.archive, self.raw, stem)
         return code
 
     def transfer(self):
@@ -213,6 +224,9 @@ class Job:
         dropped = sorted(self.discarded())
         if dropped:
             print(f"Not copied (discarded): {', '.join(dropped)}", flush=True)
+        # complete before rsync starts, so they are sent; one that completes during the transfer may not be
+        ready = {s for s in self.stems() if (not self.only or s in self.only) and s not in dropped
+                 and self.archive_files(s) is not None}
         for local, remote, kind in self.pairs():
             if not local.is_dir():
                 continue
@@ -223,6 +237,8 @@ class Job:
             if res.returncode:
                 print(f"rsync of the {kind} files ended with code {res.returncode}", flush=True)
                 code = res.returncode
+        if not code:
+            self.sent |= ready
         return code
 
     def send_manifest(self):
@@ -341,8 +357,14 @@ class Job:
                     files[str(path)] = path.stat().st_size
             ok = not problems
             hf_ok, hf_text, _ = self.hf_state(stem) if have_markers else (False, "Hugging Face markers could not be fetched", None)
+            # copied: a transfer has sent this demo (now, or before this check). A check by `clear` alone keeps the
+            # earlier value, so a demo it checked before it was even encoded stays open for APE's automatic copy
+            # (s17_2026-11-28 0003 was never copied that way). Checks written before this field existed count as copied.
+            prev = self.status(stem).get("verified")
+            copied = stem in self.sent or (prev.get("copied", True) if prev else False)
             self.save(stem, dest=self.dest, verified={"ok": ok, "at": now(), "problems": sorted(set(problems))[:10],
-                                                      "files": files, "processed_included": self.with_processed},
+                                                      "files": files, "processed_included": self.with_processed,
+                                                      "copied": copied},
                       hf={"ok": hf_ok, "text": hf_text, "checked_at": now()})
             if ok:
                 ok_stems.append(stem)
@@ -407,7 +429,7 @@ def main(argv=None):
     p.add_argument("--host", default=os.environ.get("APE_ARCHIVE_HOST", ""), help="ssh target of the Training machine")
     p.add_argument("--dest-root", default=os.environ.get("APE_ARCHIVE_DATA_ROOT", "~/rwr_task2/data"),
                    help="data root on the Training machine (default ~/rwr_task2/data)")
-    p.add_argument("--local-dest", default="", help="tests only: copy to this local folder instead of a Training machine")
+    p.add_argument("--local-dest", default="", help="tests only: copy to this local folder instead of a Training machine (overrides --host)")
     p.add_argument("--ssh", default=os.environ.get("APE_ARCHIVE_SSH", ""), help=f"remote shell for rsync (default: {DEFAULT_SSH})")
     p.add_argument("--rsync", default=os.environ.get("APE_RSYNC", "rsync"), help="local rsync binary")
     p.add_argument("--rsync-path", default=os.environ.get("APE_REMOTE_RSYNC", ""),
