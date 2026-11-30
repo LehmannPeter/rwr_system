@@ -288,3 +288,11 @@ Report back in `ROBOT_PC_STATE.md`:
 - whether the Live view, the stream rates or a recording stalled with the tracker running;
 - step 6, after the first such policy runs: the three counts per run and anything odd right after an automatic change;
 - which branch APE runs on at the end, and anything blocked, and why.
+
+## 2026-11-30-02: `cube-tracker` is merged into `main`: do 2026-11-30-01 on `main`
+Why: at the person's request `cube-tracker` was merged into `main` on 2026-11-30 (`7d973ec`), after 2026-11-30-01 was written. `main` now holds the cube tracker and *Auto next* together with the placement guide (`be6d0c2`); branch `cube-tracker` alone does not have the placement guide. So 2026-11-30-01 is carried out on `main`, and its sentence "exists only on branch `cube-tracker`" no longer holds. Checked on the Training machine on the merged tree, without ROS: the Target panel tests, the cube tracker tests, the placement guide tests and the evaluation test pass.
+Steps:
+1. Do 2026-11-30-01 with these changes to its step 2, everything else as written. After `git fetch origin`, the check is `git merge-base --is-ancestor HEAD origin/main && echo contained`; it must print `contained`, otherwise stop and report the noted commit (blocked). Then, if the checkout is on `main`: `git merge --ff-only origin/main`; if it is on another branch: `git switch main && git merge --ff-only origin/main`. `git status -sb` must show `## main...origin/main`, `git log -1 --oneline` must show `7d973ec` or a later commit, and `ls ape_ui/place_detect.py ape_ui/placement.py` must find both files. If any of this fails, `git switch <the noted branch>` and stop (blocked).
+2. In its step 4, the feature check must also find the placement guide: `curl -s localhost:8765/api/status | python3 -c "import json,sys; f=json.load(sys.stdin)['features']; print('target_auto' in f, 'placement' in f)"` prints `True True`.
+3. In its steps 7 and 8, read "`cube-tracker`" as "`main`": on a problem go back to the commit noted in step 2 (`git switch --detach <that commit>` if it was on `main`), and if everything passed stay on `main`.
+Report back in `ROBOT_PC_STATE.md`: as asked in 2026-11-30-01, under both IDs, with the commit of `main` used.
