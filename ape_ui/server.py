@@ -45,6 +45,8 @@ from target import Target, TargetError, update_settings
 from placement import Guide, PlacementError
 from place_detect import SIZE as PLACE_SIZE, PlaceDetector, hand_flex
 import franka_config
+import camera_shift
+import station_check
 WORKSPACE = Path(os.environ.get("RWR_WS", Path.home() / "rwr_humble_ws"))
 DATA = WORKSPACE / "data"  # raw/<session>/, processed/<session>_10hz/, datasets/<version>/, manifest.csv
 RAW = DATA / "raw"
@@ -666,6 +668,7 @@ class RosMonitor:
                 def cb(msg):
                     mark(cam)
                     self.frames[cam] = (time.time(), msg)
+                    stcheck.feed_frame(cam, msg.width, msg.height)
                     evals.feed_frame(cam, msg)
                     if cam == live.cam:
                         live.feed(msg)
@@ -742,6 +745,15 @@ class RosMonitor:
             image_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
             for cam in CAMERAS:
                 node.create_subscription(Image, f"/{cam}/color", on_image(cam), image_qos)
+            try:   # station check: each camera's factory intrinsics (published once a second by the camera node)
+                from ingress.msg import CameraIntrinsics
+
+                def on_intrinsics(cam):
+                    return lambda msg: stcheck.feed_intrinsics(cam, msg.fx, msg.fy, msg.cx, msg.cy)
+                for cam in CAMERAS:
+                    node.create_subscription(CameraIntrinsics, f"/{cam}/intrinsics", on_intrinsics(cam), 10)
+            except Exception as exc:
+                print(f"Camera intrinsics not available for the station check: {type(exc).__name__}: {exc}", flush=True)
             self._srv_types = {"Trigger": Trigger, "SetBool": SetBool}
             try:   # the controller's parameter services, for "Set standard values" (franka_config.py)
                 from franka_msgs.srv import SetLoad, SetStiffnessFrame, SetTCPFrame
@@ -1187,6 +1199,7 @@ class Operate:
                 target.check_can_record()
             except TargetError as exc:
                 raise ControlError(str(exc))
+            _station_guard("recording")
         if monitor.moving:
             raise ControlError("The arm is still moving to a pose. Wait, or stop the move first.")
         if mover.running and not (teleop.running or recording.running):
@@ -1411,6 +1424,7 @@ class Operate:
 
     # recording --------------------------------------------------------------
     def rec_start(self):
+        _station_guard("recording")
         with self._lock:
             if self.rec != "idle":
                 raise ControlError("Save or discard the previous demo first." if self.rec == "review" else f"The logger is {self.rec}.")
@@ -1551,6 +1565,10 @@ class Operate:
                         }
                         if target.meta() is not None:
                             extra["task_command"] = target.meta()   # the Target panel's changes during this demo
+                        extra["station_check"] = stcheck.meta()   # config files, cameras, controller, code (station_check.py)
+                        if camwatch is not None and self.rec_started:
+                            # side camera position while this demo was recorded (camera_shift.py), against s04
+                            extra["side_camera"] = camwatch.window(self.rec_started, self.rec_started + (self.rec_duration or 0.0))
                         placed = guide.demo_saved(self.dataset, self.last_saved)
                         if placed is not None:
                             extra["placement"] = placed   # the placement guide: where the cube lay, and the target
@@ -1696,6 +1714,87 @@ def _floor_cm():
 
 guide = Guide(SETTINGS_FILE, DATA, floor=_floor_cm())   # placement guide: where to put the cube, coverage map
 
+try:   # station check, side camera: where the robot base plate is in the workspace image (camera_shift.py)
+    camwatch = camera_shift.CameraWatch(camera_shift.CameraShift())
+except Exception as exc:
+    camwatch = None
+    print(f"Side camera check is off: {type(exc).__name__}: {exc}", flush=True)
+
+
+# station check: config files (confirm), cameras, controller parameters, code state (station_check.py)
+stcheck = station_check.StationCheck(
+    {"retargeter_cfgs": WORKSPACE / "install/experiments/share/experiments/cfgs/retargeter/retargeter_cfgs_orcahand_v2.yaml",
+     "mano_adjustment": WORKSPACE / "install/experiments/share/experiments/cfgs/retargeter/mano_adjustment_orcahand_v2.yaml",
+     "hand_config": station.hand_cfg_dir / "config.yaml",
+     "hand_calibration": station.hand_cfg_dir / "calibration.yaml"},
+    station_check.Confirmations(DATA / "station_check_confirmed.json", DATA / "station_check_log.csv"),
+    references=station_check.References(DATA / "station_reference"))
+
+
+def camera_watch():
+    """Background loop: measures the side camera's position every 3 s while its image arrives (about 15 ms each),
+    and gives the station check the camera frame rates."""
+    while True:
+        time.sleep(3.0)
+        try:
+            if monitor is None:
+                continue
+            rates = monitor.rates()
+            for cam in CAMERAS:
+                r = rates.get(cam)
+                if r and r["age"] < 2.0:
+                    stcheck.feed_rate(cam, r["hz"])
+            if camwatch is None:
+                continue
+            img = monitor.frame_bgr(CAMERAS[0], width=960)
+            if img is not None:
+                camwatch.observe(img)
+        except Exception as exc:
+            if camwatch is not None:
+                camwatch.error = f"{type(exc).__name__}: {exc}"
+
+
+def _local_changes(repo):
+    """Tracked files with uncommitted changes in a checkout (handoff notes left out), or [] if it cannot be read."""
+    try:
+        out = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=no"],
+                             capture_output=True, text=True, timeout=10).stdout
+        return [line[3:] for line in out.splitlines() if line[3:] and not line[3:].startswith("handoff/")]
+    except Exception:
+        return []
+
+
+def station_watch():
+    """Background loop: code state every minute; the Franka controller's parameters every 10 minutes while the
+    controller runs and nothing is recorded (reading them takes a few seconds)."""
+    last_ctrl = 0.0
+    while True:
+        try:
+            stcheck.feed_code({"rwr_system": _local_changes(HERE), "rwr_il": _local_changes(station.tool.parent.parent)})
+            if (monitor is not None and time.time() - last_ctrl > 600 and operate.rec == "idle"
+                    and monitor.info().get("robot")):
+                last_ctrl = time.time()
+                stcheck.feed_controller(monitor.controller_snapshot())
+        except Exception as exc:
+            print(f"Station check: {type(exc).__name__}: {exc}", flush=True)
+        time.sleep(60.0)
+
+
+def station_items():
+    """What the station check reports now, for the box at the top of the page: [{key, level, title, detail}].
+    level warn = shown until it goes away; block = must be confirmed in the page before recording or a policy start."""
+    items = []
+    cam = camwatch.status() if camwatch else None
+    if cam and cam["state"] == "outside":
+        known = "; ".join(f"{k['name']} dx {k['dx']:+.1f}, dy {k['dy']:+.1f}" for k in cam["known_positions"])
+        items.append({"key": "side_camera", "level": "warn", "title": "Side camera moved",
+                      "detail": (f"The workspace image is shifted by dx {cam['dx']:+.1f}, dy {cam['dy']:+.1f} px against the reference "
+                                 f"({cam['reference'].split(' (')[0]}), measured on the robot's base plate: {cam['distance_px']:.1f} px from "
+                                 f"the nearest position the training data was recorded at ({known}; warning above {cam['warn_px']:g} px). "
+                                 "The camera was probably moved by someone between sessions; demos and policy runs now see the arena "
+                                 "from a position the training data does not have. Do not move it back by hand without telling the team.")})
+    return items + stcheck.items()
+
 
 def placement_watch():
     """Background loop: the placement guide looks at the workspace camera about three times per second while it is on."""
@@ -1789,6 +1888,8 @@ async def lifespan(app):
     threading.Thread(target=policy_watch, daemon=True).start()
     threading.Thread(target=eval_watch, daemon=True).start()
     threading.Thread(target=placement_watch, daemon=True).start()
+    threading.Thread(target=camera_watch, daemon=True).start()
+    threading.Thread(target=station_watch, daemon=True).start()
     threading.Thread(target=tracker.run, daemon=True).start()
     (WORKSPACE / "work").mkdir(exist_ok=True)
     bg.start()
@@ -1821,12 +1922,51 @@ def status():
         "disk_free_gb": round(usage.free / 1e9, 1),
         "datasets_dir": str(RAW),
         "hf_repo": station.hf_repo(),
-        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "franka_config", "target", "placement", "target_auto"],
+        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "franka_config", "target", "placement", "target_auto", "station_check"],
         "background": bg.info(),
         "placement": guide.info(operate.dataset or None),
+        # items: what the box shows; camera: side camera position; check: every value the station check has right now
+        "station": {"items": station_items(), "camera": camwatch.status() if camwatch else None, "check": stcheck.meta()},
         "eval": {**evals.info(), "live": live.info()},
         "time": time.time(),
     }
+
+
+def _station_guard(what):
+    """Recording and live policy starts wait until every changed config file has been confirmed in the page."""
+    todo = stcheck.blocking()
+    if todo:
+        raise ControlError(f"Station check: {', '.join(i['title'] for i in todo)}. Confirm in the box at the top of the page "
+                           f"before {what}, or put the file back as it was.")
+
+
+@app.post("/api/station/confirm")
+async def station_confirm(request: Request):
+    """A person confirms that a changed config file is intended: {key: <file key>, note}."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        entry = stcheck.confirm(str(body.get("key", "")), body.get("note", ""))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    return {"confirmed": entry, "items": station_items()}
+
+
+@app.post("/api/station/adopt")
+async def station_adopt(request: Request):
+    """The changed config file becomes the reference from now on: {key: <file key>, note (required)}. The reference it
+    replaces is kept in data/station_reference/ (history)."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        entry = stcheck.adopt(str(body.get("key", "")), body.get("note", ""))
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(409, str(exc) or "Unknown file.")
+    return {"adopted": entry, "items": station_items()}
 
 
 def hand_only_launch():
@@ -1996,6 +2136,8 @@ def policy_command(action, override=False):
         inference.ask_init()
         monitor.policy_command("init_arm")
         return f"The arm is moving to the center pose: {dist * 100:.0f} cm, about {max(1, round(dist / 0.02))} s."
+    if not inference.preview:
+        _station_guard("a live policy run")
     try:
         result = policies.check(inference.run, inference.ckpt, _live_state())
     except PolicyError as exc:
@@ -2137,7 +2279,10 @@ def _eval_meta(failed=()):
         "station": {"end_effector_parameters": getattr(monitor, "ee_params", None), "calibration": station.calibration(),
                     "center_yaw_deg": operate.center_yaw(), "hand_temp_start": monitor.tele.get("hand_temp") if monitor else None,
                     # since 2026-11-28: is the robot set up as always, and what the controller on the NUC is running with
-                    "franka_config": monitor.franka_config() if monitor else None, "controller": None},
+                    "franka_config": monitor.franka_config() if monitor else None, "controller": None,
+                    # since 2026-11-30: side camera position at the start, from the last two minutes (camera_shift.py)
+                    "side_camera": camwatch.status(seconds=120.0) if camwatch else None,
+                    "station_check": stcheck.meta()},
     }
 
 
@@ -2148,6 +2293,7 @@ def _eval_begin(meta):
 
     def work():
         snap = monitor.controller_snapshot() if monitor else None
+        stcheck.feed_controller(snap)   # the station check compares it with the 29 Nov runs
         if trial is not None and isinstance(trial.get("station"), dict):
             trial["station"]["controller"] = snap   # the same dict that is written to trial.json when the run ends
     threading.Thread(target=work, daemon=True).start()

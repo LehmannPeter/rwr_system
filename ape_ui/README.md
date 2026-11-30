@@ -400,6 +400,75 @@ controller (`ne_t_ee_cm`, `ee_t_k_cm`). Each evaluated run's `trial.json` holds 
 the comparison with the standard, and all parameters of the controller's nodes (`station.controller`);
 `trials.csv` has the columns `ee_offset_cm` and `franka_standard`.
 
+## Station check (yellow / red box)
+
+Since 2026-11-30 a *Station check* box under the header lists what differs from the setup the training data
+was recorded with (`station_check.py`, reference in `station_standard/`, built from the demos' `.meta.json`,
+the processed files and the evaluated runs of 29 Nov). Two kinds of items:
+
+- **Confirm (red box).** The retargeter settings (`retargeter_cfgs_orcahand_v2.yaml`), the retargeter's
+  hand-model adjustments (`mano_adjustment_orcahand_v2.yaml`), the hand config and the hand calibration, as
+  installed in the workspace, are compared with the texts every demo logged: identical in all demos of
+  s02–s20 (the retargeter settings of s01 differed), and the calibration has never changed (s01–s20). If a
+  file differs, the box shows the changed lines, and *Start recording*, *Start teleop + recording* and a live
+  *Start policy* are refused until someone presses *Confirm the change* (with an optional note). A
+  confirmation is for that exact file content (sha256): it is logged in `data/station_check_log.csv`, kept in
+  `data/station_check_confirmed.json`, and a further change asks again. Confirmed items stay listed in grey.
+  Putting the file back makes the item go away. A file that cannot be read is a warning, not a block.
+  *Adopt as new reference* (on a changed or a confirmed item; a note is required) makes the file as it is
+  now the reference from then on, e.g. after a recalibration that all later data uses: the item goes away,
+  and a later change is shown against the adopted file. Adopted references live on the station, not in the
+  repo: `data/station_reference/references.json` holds per file the history (sha256, time, note, the
+  reference it replaced) and every adopted text is kept as its own file there, so nothing is overwritten;
+  `station_standard/` is never changed. Each adoption is a row in `data/station_check_log.csv` (`action`
+  = `adopt`; confirmations have `confirm`), and demos recorded afterwards say in `station_check` which
+  reference was in force.
+- **Warn (yellow box).** Nothing is refused:
+  - *Side camera position* (below).
+  - *Camera identity, size and frame rate*: each camera's factory intrinsics (published once a second on
+    `/oakd_<cam>/intrinsics`; they differ per device, so they reveal a swapped or replaced camera: front fx
+    777.8, cx 472.7, cy 272.5; wrist fx 576.9, cx 469.2, cy 276.2; identical in s01–s20, tolerance 0.5 px),
+    the image size (960×540) and the frame rate (median over 30 s below 25 images per second; recorded at 30).
+  - *Franka controller parameters*: read from the NUC every 10 minutes while the controller runs and nothing
+    is recorded (and at every policy start), compared with the 60 parameters of the 8 controller nodes as read
+    at the 29 evaluated runs of 29 Nov (all identical). Text values are kept as hashes only, because
+    `robot_description` contains the robot's address. Older demos have no snapshot, so this reference is
+    from 29 Nov, not from the demo sessions.
+  - *Code with local changes*: uncommitted changes to tracked files of the rwr_system and rwr_il checkouts
+    (`handoff/` left out), checked every minute.
+
+Each saved demo's `.meta.json` gets `station_check` (per file: same / differs / confirmed with its time;
+cameras; controller differences; code changes; the items shown) and `side_camera`; each evaluated run's
+`trial.json` gets the same under `station`.
+
+### Side camera position
+
+Every 3 s APE measures where the robot's base plate, which is bolted to the table, lies in the workspace
+image, against the s04 reference (`camera_shift.py`, `camera_ref/`). The arena is moved on purpose, so only
+the plate counts; a mask removes the white arena wall (found as a straight line), cables and the base LED.
+Two methods must agree within 1 px (SIFT keypoints, ECC alignment), else the frame is skipped (for example
+while the arm or a cable covers the plate). The training data was recorded at two camera positions:
+26 Nov (s05–s16) dx +0.27, dy +2.12 px, and 28–29 Nov (s17–s20) dx −0.05, dy +7.53 px (every demo within
+0.31 and 0.83 px of them). The box warns when the median of the last minute is more than 1.5 px from both
+(`camera_ref/ref.json`, `known_positions`, `warn_px`); a camera between the two positions (e.g. dy +5) warns
+too. The 29 Nov evening evaluations (1.0–1.3 px from the second position) would not have warned, the
+28 Nov 16:27–17:06 runs (dy −34) and s04 itself (2.1 px) would.
+
+Validated on the Training machine on the whole video archive (`~/rwr_task2/logs/station_check`, scripts
+`camshift.py`, `validate.py`, `module_check.py`): ECC and SIFT agree within 0.25 px for 95 % of the videos,
+the plate's top edge and its screw holes (two more methods, used only there) within 0.2 and 0.9 px, and a
+session's demos spread by at most 0.75 px. Measured camera positions (dx, dy in px against s04): 21 Nov
+(s01–s03) +0.3 / −3.5 (half the videos measurable); 25 Nov 0 / 0; 26 Nov (s05–s16 and the evaluations)
++0.3 / +2.1; **28 Nov 16:27–17:06 (ten evaluated runs) −2.6 / −34.2**; 28 Nov 18:23 to 29 Nov 00:54
+(evaluations, s17–s19) −0.2 / +7.5; s20 −0.7 / +8.1; 29 Nov evening evaluations −1.0 / +7.5. A cube is
+about 70 px wide. The room floor on the right of the image was tried as a second landmark and dropped: it
+follows the camera less cleanly (it is about 0.75 m further away) and changed with the arena moves of s17.
+The check cannot tell a camera turned about its own axis from a shift; it reports the shift at the left
+edge of the image.
+
+Not checked yet: brightness against the *Lighting* label (auto-exposure evens day and night out, so a
+useful rule needs its own study).
+
 ## Stopping
 
 Stop teleop/recording and the controller with the page's buttons **before** closing the

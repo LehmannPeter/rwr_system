@@ -1,0 +1,305 @@
+{
+ "about": "Station check reference (ape_ui/station_check.py): the setup every demo of s02-s20 was recorded with, taken from the demos' .meta.json, processed files and the evaluated runs of 29 Nov. Built 2026-11-30 on the Training machine.",
+ "files": {
+  "retargeter_cfgs": {
+   "label": "Retargeter settings",
+   "file": "retargeter_cfgs_orcahand_v2.yaml",
+   "sha256": "79682e3aab810ec6c86b9799690bbb209dd9fe79a0f82a04e80e1dfa9dae97e9",
+   "logged_as": "retargeter_cfgs_yaml",
+   "same_in": "s02-s20 (s01 had another version)"
+  },
+  "mano_adjustment": {
+   "label": "Retargeter hand-model adjustments",
+   "file": "mano_adjustment_orcahand_v2.yaml",
+   "sha256": "bc679e80ad162e13828a51774eb38bbb2f2571842731e8bc8fe1b3f7144d1948",
+   "logged_as": "mano_adjustment_yaml",
+   "same_in": "s01-s20"
+  },
+  "hand_config": {
+   "label": "Hand config",
+   "file": "hand_config.yaml",
+   "sha256": "10c48e2f662fc43d047b87953e91631b08e398a2974d8e6bc22f3adfc0948a59",
+   "logged_as": "hand_config_yaml",
+   "same_in": "s01-s20"
+  },
+  "hand_calibration": {
+   "label": "Hand calibration",
+   "file": "hand_calibration.yaml",
+   "sha256": "3222e94899fa0f6e8daf629c1f1c3f434f5643e1e01edc12dc34eb14b5b85936",
+   "logged_as": "hand_calibration_yaml",
+   "same_in": "s01-s20"
+  }
+ },
+ "cameras": {
+  "oakd_front_view": {
+   "fx": 777.791,
+   "fy": 777.843,
+   "cx": 472.717,
+   "cy": 272.531,
+   "width": 960,
+   "height": 540,
+   "hz": 30.0
+  },
+  "oakd_wrist_view": {
+   "fx": 576.851,
+   "fy": 576.711,
+   "cx": 469.249,
+   "cy": 276.187,
+   "width": 960,
+   "height": 540,
+   "hz": 30.0
+  }
+ },
+ "controller": {
+  "source": "the Franka controller's parameters (namespace /paco on the NUC) as read at the start of each of the 29 evaluated runs of 29 Nov; all 29 identical. Text values are stored as hashes only (robot_description holds the robot's address).",
+  "params": {
+   "/paco/controller_manager": {
+    "franka_robot_model_broadcaster.type": {
+     "sha256": "fd0a4ae41140c8ef"
+    },
+    "franka_robot_state_broadcaster.type": {
+     "sha256": "261a99b973360368"
+    },
+    "joint_state_broadcaster.type": {
+     "sha256": "ea3a78f45e957147"
+    },
+    "multi_mode_controller.type": {
+     "sha256": "818928300d7be6da"
+    },
+    "robot_description": {
+     "sha256": "87d9ec8d408754a3"
+    },
+    "update_rate": {
+     "sha256": "40510175845988f1",
+     "value": 1000
+    },
+    "use_sim_time": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    }
+   },
+   "/paco/franka_robot_state_broadcaster": {
+    "arm_id": {
+     "sha256": "187e87df03ab04bf"
+    },
+    "frequency": {
+     "sha256": "624b60c58c9d8bfb",
+     "value": 30
+    },
+    "hardware_layout_wait_ms": {
+     "sha256": "0f8eb4b72b6e0c9e",
+     "value": 5000
+    },
+    "robot_description": {
+     "sha256": "87d9ec8d408754a3"
+    },
+    "update_rate": {
+     "sha256": "5feceb66ffc86f38",
+     "value": 0
+    },
+    "use_sim_time": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    },
+    "world_frame_id": {
+     "sha256": "09bf524dc6f52721"
+    },
+    "world_to_franka_base.rotation_xyzw": {
+     "sha256": "5e2c44bce16332d5",
+     "value": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ]
+    },
+    "world_to_franka_base.translation": {
+     "sha256": "f73279a4a86d135a",
+     "value": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    }
+   },
+   "/paco/joint_state_broadcaster": {
+    "extra_joints": {
+     "sha256": "4f53cda18c2baa0c",
+     "value": []
+    },
+    "frame_id": {
+     "sha256": "f09440963a298404"
+    },
+    "interfaces": {
+     "sha256": "4f53cda18c2baa0c",
+     "value": []
+    },
+    "joints": {
+     "sha256": "4f53cda18c2baa0c",
+     "value": []
+    },
+    "map_interface_to_joint_state.effort": {
+     "sha256": "9fb875820e8d9dae"
+    },
+    "map_interface_to_joint_state.position": {
+     "sha256": "5451aeb61846edd4"
+    },
+    "map_interface_to_joint_state.velocity": {
+     "sha256": "227d4de8a6235eb6"
+    },
+    "publish_dynamic_joint_states": {
+     "sha256": "b5bea41b6c623f7c",
+     "value": true
+    },
+    "robot_description": {
+     "sha256": "87d9ec8d408754a3"
+    },
+    "update_rate": {
+     "sha256": "5feceb66ffc86f38",
+     "value": 0
+    },
+    "use_local_topics": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    },
+    "use_sim_time": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    }
+   },
+   "/paco/joint_state_publisher": {
+    "rate": {
+     "sha256": "624b60c58c9d8bfb",
+     "value": 30
+    },
+    "source_list": {
+     "sha256": "f8b4772ccbd84b7c"
+    },
+    "use_sim_time": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    },
+    "publish_default_efforts": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    },
+    "publish_default_positions": {
+     "sha256": "b5bea41b6c623f7c",
+     "value": true
+    },
+    "publish_default_velocities": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    },
+    "use_mimic_tags": {
+     "sha256": "b5bea41b6c623f7c",
+     "value": true
+    },
+    "use_smallest_joint_limits": {
+     "sha256": "b5bea41b6c623f7c",
+     "value": true
+    },
+    "delta": {
+     "sha256": "8aed642bf5118b9d",
+     "value": 0.0
+    }
+   },
+   "/paco/multi_mode_controller": {
+    "arm_1.arm_id": {
+     "sha256": "187e87df03ab04bf"
+    },
+    "arm_count": {
+     "sha256": "6b86b273ff34fce1",
+     "value": 1
+    },
+    "controllers": {
+     "sha256": "8858b1ebade524a0"
+    },
+    "panda_mpc_controller.command_dt": {
+     "sha256": "14be4b45f18e0d8c",
+     "value": 0.1
+    },
+    "panda_mpc_controller.reference_model.max_accel": {
+     "sha256": "8a199b120cf400d6",
+     "value": 3.5
+    },
+    "panda_mpc_controller.reference_model.max_accel_rot": {
+     "sha256": "585348dbd28810f9",
+     "value": 20.0
+    },
+    "panda_mpc_controller.reference_model.omega_n": {
+     "sha256": "7b1bd53949b752d1",
+     "value": 8.0
+    },
+    "panda_mpc_controller.reference_model.zeta": {
+     "sha256": "43179cea1f7f97f0",
+     "value": 1.48
+    },
+    "resources.panda_cartesian_impedance_controller": {
+     "sha256": "074d45adee809eda"
+    },
+    "resources.panda_joint_impedance_controller": {
+     "sha256": "074d45adee809eda"
+    },
+    "resources.panda_mpc_controller": {
+     "sha256": "074d45adee809eda"
+    },
+    "robot_description": {
+     "sha256": "87d9ec8d408754a3"
+    },
+    "start_controllers.names": {
+     "sha256": "c65aa8fcbcc351d8"
+    },
+    "start_controllers.resources.panda_mpc_controller": {
+     "sha256": "074d45adee809eda"
+    },
+    "update_rate": {
+     "sha256": "5feceb66ffc86f38",
+     "value": 0
+    },
+    "use_sim_time": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    }
+   },
+   "/paco/right_error_recovery_service_server": {
+    "use_sim_time": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    }
+   },
+   "/paco/right_param_service_server": {
+    "use_sim_time": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    }
+   },
+   "/paco/robot_state_publisher": {
+    "frame_prefix": {
+     "sha256": "12ae32cb1ec02d01"
+    },
+    "ignore_timestamp": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    },
+    "publish_frequency": {
+     "sha256": "585348dbd28810f9",
+     "value": 20.0
+    },
+    "robot_description": {
+     "sha256": "87d9ec8d408754a3"
+    },
+    "use_sim_time": {
+     "sha256": "fcbcf165908dd18a",
+     "value": false
+    }
+   }
+  }
+ },
+ "camera_rules": {
+  "intrinsics_tol_px": 0.5,
+  "min_hz": 25.0,
+  "rate_window_s": 30.0,
+  "same_in": "s01-s20 (intrinsics and size identical in every session)"
+ }
+}

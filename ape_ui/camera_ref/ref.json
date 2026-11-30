@@ -1,0 +1,118 @@
+{
+ "about": "Side (workspace) camera position check: reference and training range. Built 2026-11-30 on the Training machine from the video archive (camshift.py in ~/rwr_task2/logs/station_check). Shifts in pixels of the 960x540 workspace image, measured on the robot's base plate (bolted to the table), positive = image content moved right / down.",
+ "reference": "s04_2026-11-25 (18 demos, 4 frames each, per-pixel median of the unmasked frames)",
+ "region": [
+  0,
+  200,
+  90,
+  480
+ ],
+ "wall_slope": -0.385,
+ "training_range": {
+  "dx": [
+   -0.67,
+   0.53
+  ],
+  "dy": [
+   1.88,
+   8.08
+  ],
+  "margin_px": 1.0,
+  "source": "per-demo SIFT medians of s05-s20 (165 demos)",
+  "positions": "two camera positions in the training data: s05-s16 (26 Nov) dx +0.3 dy +2.1; s17-s20 (28-29 Nov) dx -0.1 dy +7.5 (s20 -0.7 / +8.1)",
+  "note": "for information only since 2026-11-30; the warning uses known_positions"
+ },
+ "per_session": {
+  "s01-s03": [
+   0.3,
+   -3.5
+  ],
+  "s04": [
+   0.0,
+   0.0
+  ],
+  "s05": [
+   0.2,
+   2.1
+  ],
+  "s06": [
+   0.2,
+   2.1
+  ],
+  "s07": [
+   0.4,
+   2.0
+  ],
+  "s08": [
+   0.3,
+   1.9
+  ],
+  "s09": [
+   0.4,
+   2.0
+  ],
+  "s10": [
+   0.2,
+   2.0
+  ],
+  "s11": [
+   0.3,
+   2.2
+  ],
+  "s12": [
+   0.2,
+   2.2
+  ],
+  "s13": [
+   0.2,
+   2.2
+  ],
+  "s14": [
+   0.3,
+   2.2
+  ],
+  "s15": [
+   0.3,
+   2.1
+  ],
+  "s16": [
+   0.3,
+   2.2
+  ],
+  "s17": [
+   0.0,
+   7.5
+  ],
+  "s18": [
+   -0.1,
+   7.5
+  ],
+  "s19": [
+   0.1,
+   7.5
+  ],
+  "s20": [
+   -0.7,
+   8.1
+  ]
+ },
+ "agree_px": 1.0,
+ "known_positions": [
+  {
+   "name": "26 Nov (s05-s16)",
+   "dx": 0.27,
+   "dy": 2.12,
+   "demos": 146,
+   "max_dist_px": 0.31
+  },
+  {
+   "name": "28-29 Nov (s17-s20)",
+   "dx": -0.05,
+   "dy": 7.53,
+   "demos": 19,
+   "max_dist_px": 0.83
+  }
+ ],
+ "warn_px": 1.5,
+ "warn_rule": "warn when the shift is more than warn_px (Euclidean, px) from every known position (user decision 2026-11-30)"
+}

@@ -177,6 +177,17 @@ input[type=range] { width: 100%; }
 .fc-alarm button { font-size: 16px; font-weight: 700; padding: 8px 16px; background: #fff; color: #b3261e; border: 0; border-radius: 6px; cursor: pointer; }
 .fc-alarm button:disabled { opacity: .6; cursor: default; }
 .fc-alarm a { color: #fff; }
+/* Station check (2026-11-30): something differs from the setup the training data was recorded with */
+.sc-box { display: none; background: #fff4ce; color: #3d2e00; padding: 12px 20px; border-bottom: 3px solid #c99a00; }
+.sc-box h2 { margin: 0 0 4px; font-size: 19px; }
+.sc-box .sc-item { margin: 6px 0; font-size: 14.5px; max-width: 1100px; }
+.sc-box .sc-item b { font-size: 15.5px; }
+.sc-box.must { background: #fde7e4; color: #5c0f08; border-bottom-color: #b3261e; }
+.sc-box .sc-item.confirm { background: #fff; border-left: 4px solid #b3261e; padding: 6px 10px; }
+.sc-box .sc-item.confirmed { color: #555; font-size: 13.5px; }
+.sc-box pre { margin: 4px 0; font-size: 12.5px; white-space: pre-wrap; max-height: 9em; overflow: auto; }
+.sc-box .sc-act { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+.sc-box .sc-act input { flex: 1; max-width: 420px; }
 .offline { display: none; background: var(--bad-bg); color: var(--bad); padding: 8px 20px; font-weight: 600; }
 </style>
 </head>
@@ -188,6 +199,10 @@ input[type=range] { width: 100%; }
   <table id="fc-table"></table>
   <div id="fc-how"></div>
   <div style="margin-top:10px"><button id="fc-set">Set standard values</button></div>
+</div>
+<div class="sc-box" id="sc-box" role="status">
+  <h2 id="sc-head">⚠ Station check: something differs from the recorded setup</h2>
+  <div id="sc-items"></div>
 </div>
 <header>
   <h1>APE UI · Cube Sorting</h1>
@@ -1520,6 +1535,38 @@ function renderExtras(s) {
     $('node-list').textContent = (ck.nodes || []).join(', ') || 'none';
   }
 }
+function renderStation(s) {   // absent with a server from before 2026-11-30: the box stays hidden
+  const st = s.station, items = (st && st.items) || [], must = items.some(i => i.level === 'confirm');
+  $('sc-box').style.display = items.length ? 'block' : 'none';
+  $('sc-box').classList.toggle('must', must);
+  $('sc-head').textContent = must ? '⚠ Station check: confirm the changes below before recording or running a policy'
+    : '⚠ Station check: something differs from the recorded setup';
+  const order = {confirm: 0, warn: 1, confirmed: 2};
+  const h = items.slice().sort((a, b) => order[a.level] - order[b.level]).map(i => {
+    const diff = i.diff && i.diff.length ? `<pre>${esc(i.diff.join('\n'))}</pre>` : '';
+    const adopt = `<button data-adopt="${esc(i.file)}" title="This file becomes the reference from now on: no item any more while it stays as it is. Needs a note. The reference it replaces is kept (data/station_reference).">Adopt as new reference</button>`;
+    const act = i.level === 'confirm' ? `<div class="sc-act"><input type="text" maxlength="200" placeholder="note: why it changed (needed to adopt)" data-note="${esc(i.file)}"><button data-confirm="${esc(i.file)}" title="For now: recording and policy runs are allowed with this change, and the item stays listed.">Confirm the change</button>${adopt}</div>`
+      : i.level === 'confirmed' ? `<div class="sc-act"><input type="text" maxlength="200" placeholder="note: why this is the new reference (needed)" data-note="${esc(i.file)}">${adopt}</div>` : '';
+    return `<div class="sc-item ${esc(i.level)}"><b>${esc(i.title)}.</b> ${esc(i.detail)}${diff}${act}</div>`;
+  }).join('');
+  // do not rebuild while someone types a note
+  const typing = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.note !== undefined;
+  if ($('sc-items').innerHTML !== h && !typing) $('sc-items').innerHTML = h;
+}
+document.addEventListener('click', async e => {
+  const d = (e.target && e.target.dataset) || {}, key = d.confirm || d.adopt;
+  if (!key) return;
+  const note = ((document.querySelector(`input[data-note="${key}"]`) || {}).value || '').trim();
+  if (d.adopt) {
+    if (!note) return toast('Write a note first: why this file becomes the new reference.');
+    if (!confirm('Make this file the new reference? From now on the station check compares with it, and this item goes away. The reference it replaces is kept in the history; the change is logged with your note.')) return;
+    await post('/api/station/adopt', {key, note});
+  } else {
+    if (!confirm('Confirm that this file change is intended? Demos and policy runs from now on use the changed file; the confirmation is logged.')) return;
+    await post('/api/station/confirm', {key, note});
+  }
+  refresh();
+});
 function renderFrankaConfig(s) {   // absent with a server from before 2026-11-28: the box stays hidden
   const fc = s.ros && s.ros.franka_config, bad = !!(fc && fc.state === 'bad');
   $('fc-alarm').style.display = bad ? 'block' : 'none';
@@ -1546,6 +1593,7 @@ $('fc-set').onclick = async () => {
 function render(s) {
   $('offline').style.display = 'none';
   try { renderFrankaConfig(s); } catch (e) { console.error('franka settings box', e); }
+  try { renderStation(s); } catch (e) { console.error('station check box', e); }
   renderOperate(s); renderExtras(s);
   try { renderEval(s); delete document.body.dataset.evalError; } catch (e) { console.error('test card', e); document.body.dataset.evalError = String(e && e.stack || e).slice(0, 300); }
   try { renderPolicy(s); delete document.body.dataset.policyError; } catch (e) { console.error('policy card', e); document.body.dataset.policyError = String(e && e.stack || e).slice(0, 300); }   // a fault here must not stop the rest of the page
