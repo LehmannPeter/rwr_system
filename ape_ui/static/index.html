@@ -251,8 +251,10 @@ input[type=range] { width: 100%; }
             <div class="row" style="gap:6px 14px; margin-top:8px; flex-wrap:wrap">
               <label title="Random: APE picks the next target after each saved or discarded demo, and on Next. Manual: only the colour buttons change it.">Mode <span class="seg" id="tg-mode"><button data-m="random">Random</button><button data-m="manual">Manual</button></span></label>
               <span title="Which cube colours are in the arena. Random picks only among these.">In arena <span id="tg-present"></span></span>
+              <label title="Random mode only. The cube tracker watches the wrist camera: when the hand opens with the target cube over the surface of its colour, the next random target is set at once. Next random (N) stays as the fallback if a release is missed."><input type="checkbox" id="tg-auto"> Auto next when the cube is placed</label>
             </div>
-            <div class="muted" style="font-size:12.5px; margin-top:6px">Change the target only with the hand empty, right after a release, and pause about a second before reaching for the new cube. Keys 1/2/3 and N work when no text field has focus.</div>
+            <div class="muted" id="tg-track" style="font-size:12.5px; margin-top:6px" title="Cube tracker: from the wrist camera and the hand command. Cube in hand = the colour seen under the fingers while the hand is closed."></div>
+            <div class="muted" style="font-size:12.5px; margin-top:6px">Change the target only with the hand empty, right after a release, and pause about a second before reaching for the new cube. With Auto next the target changes at the release: watch the field and go for the new cube. Keys 1/2/3 and N work when no text field has focus.</div>
             <div class="muted" id="tg-log" style="font-size:12.5px; margin-top:4px"></div>
             <div id="tg-note"></div>
           </div>
@@ -702,6 +704,19 @@ for (const b of $('tg-mode').querySelectorAll('button')) b.onclick = () => tgPos
 $('tg-colours').innerHTML = TG_KEYS.map((c, i) => `<button data-c="${c}" class="${c}">${i + 1} ${c}</button>`).join('');
 for (const b of $('tg-colours').querySelectorAll('button')) b.onclick = () => tgPost('set', {colour: b.dataset.c});
 $('tg-next').onclick = () => tgPost('next');
+$('tg-auto').onchange = () => tgPost('auto', {on: $('tg-auto').checked});
+const TG_KIND = {placed: 'placed', wrong_cube: 'wrong cube', not_over_surface: 'opened away from its surface', empty: 'no cube in the hand'};
+function tgTrackText(t) {
+  const k = t.tracker; if (!k) return '';
+  if (k.error) return 'Cube tracker: not working (' + esc(k.error) + '). Use Next.';
+  if (!k.fresh) return 'Cube tracker: waiting for the wrist camera and the hand command (start the launch).' + (t.auto ? ' Auto next does nothing until then.' : '');
+  let s = 'Cube tracker: ' + (k.hand_closed ? (k.cube_in_hand ? `<b>${esc(k.cube_in_hand)}</b> cube in the hand` : 'hand closed, no cube seen yet') : 'hand open');
+  const l = k.last;
+  if (l) s += ` · last opening ${l.ago < 60 ? l.ago.toFixed(0) + ' s' : mmss(l.ago)} ago: <b>${TG_KIND[l.kind] || esc(l.kind)}</b>${l.cube ? ' (' + esc(l.cube) + ')' : ''}${l.kind === 'placed' ? (l.switched ? ', target switched' : '') : ', target kept'}`;
+  const c = k.counts || {};
+  s += ` · placed ${c.placed || 0}, not placed ${(c.wrong_cube || 0) + (c.not_over_surface || 0) + (c.empty || 0)}`;
+  return s;
+}
 $('tg-present').innerHTML = TG_KEYS.map(c => `<label style="margin-left:6px"><input type="checkbox" data-c="${c}"> ${c}</label>`).join('');
 for (const cb of $('tg-present').querySelectorAll('input')) cb.onchange = () => tgPost('present', {colours: [...$('tg-present').querySelectorAll('input')].filter(x => x.checked).map(x => x.dataset.c)});
 document.addEventListener('keydown', e => {
@@ -797,6 +812,10 @@ function renderTarget(o) {
   for (const b of $('tg-mode').querySelectorAll('button')) b.classList.toggle('on', b.dataset.m === t.mode);
   for (const cb of $('tg-present').querySelectorAll('input')) { const want = t.present.includes(cb.dataset.c); if (cb.checked !== want) cb.checked = want; }
   $('tg-log').innerHTML = o.rec === 'recording' && t.log.length ? 'This recording: ' + t.log.map(e => `${mmss(e.t)} ${esc(e.colour)}${e.hand_closed != null && e.hand_closed > 0.5 ? ' <b title="the hand looked closed at this change">(hand closed?)</b>' : ''}`).join(' → ') : '';
+  if ($('tg-auto').checked !== !!t.auto) $('tg-auto').checked = !!t.auto;
+  $('tg-auto').disabled = t.mode !== 'random';
+  const track = t.enabled ? tgTrackText(t) : '';
+  if ($('tg-track').innerHTML !== track) $('tg-track').innerHTML = track;
   $('tg-note').innerHTML = t.enabled && !c ? '<div class="note warn">Set a target before recording.</div>' : '';
 }
 

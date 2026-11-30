@@ -50,7 +50,7 @@ def test_on_random_picks_and_keeps_settings(tmp_path):
     assert t.message() in ("red", "blue", "yellow")
     saved = json.loads(f.read_text())
     assert saved["after_stop"] == "center"   # other settings stay
-    assert saved["target"] == {"enabled": True, "mode": "random", "present": ["red", "blue", "yellow"]}
+    assert saved["target"] == {"enabled": True, "mode": "random", "present": ["red", "blue", "yellow"], "auto": False}
     t2 = Target(f)
     assert t2.enabled and t2.message() in ("red", "blue", "yellow")   # random: a target right away after restart
 

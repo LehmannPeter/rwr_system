@@ -43,6 +43,7 @@ import eval_upload
 from background import Background
 from target import Target, TargetError, update_settings
 from placement import Guide, PlacementError
+from place_detect import SIZE as PLACE_SIZE, PlaceDetector, hand_flex
 import franka_config
 WORKSPACE = Path(os.environ.get("RWR_WS", Path.home() / "rwr_humble_ws"))
 DATA = WORKSPACE / "data"  # raw/<session>/, processed/<session>_10hz/, datasets/<version>/, manifest.csv
@@ -1525,10 +1526,71 @@ class Operate:
             "near_limit": [{"joint": j, "margin": round(m, 1)} for j, m in self.joints_near_limit(12.0)],
             "moving": monitor.move_what if monitor and monitor.moving else "",
             "move_left": max(0.0, monitor.move_until - time.time()) if monitor else 0.0,
-            "target": target.info(),
+            "target": {**target.info(), "tracker": tracker.info()},
         }
 
 
+class CubeTracker:
+    """Cube tracker of the Target panel: feeds place_detect.PlaceDetector with the wrist camera and the hand command
+    about 10 times per second while the panel is on, and tells the Target panel when the target cube was placed
+    (Auto next). A thread of its own; an image costs a few milliseconds."""
+
+    CAM = "oakd_wrist_view"
+
+    def __init__(self):
+        self.det, self.fresh, self.error, self._seen = PlaceDetector(), False, "", 0.0
+
+    def run(self):
+        while True:
+            time.sleep(0.1)
+            try:
+                self.step(time.time())
+            except Exception as exc:   # never ends the thread; the panel shows that the tracker is not working
+                self.error, self.fresh = f"{type(exc).__name__}: {exc}", False
+                time.sleep(1.0)
+
+    def step(self, now):
+        if monitor is None or not target.enabled:
+            if self.det.closed is not None:
+                self.det = PlaceDetector()   # panel off: start clean next time
+            self.fresh = False
+            return None
+        hand_times = monitor.stamps.get("hand_cmd")
+        hand = monitor.tele.get("hand_cmd") if hand_times and now - hand_times[-1] < 1.0 else None
+        stamp, msg = monitor.frames.get(self.CAM) or (0.0, None)
+        image = None
+        if msg is not None and now - stamp < 0.5 and stamp != self._seen:
+            self._seen = stamp
+            image = self.bgr(msg)
+        self.fresh = hand is not None and now - self._seen < 1.0
+        if hand is None:
+            return None
+        event = self.det.step(now, hand_flex(hand), image, target.message())
+        if event is not None:
+            event["fresh"] = self.fresh
+            # a "placed" seen without a current wrist image is not trusted
+            event["switched"] = bool(event["kind"] == "placed" and self.fresh and target.placed())
+        self.error = ""
+        return event
+
+    @staticmethod
+    def bgr(msg):
+        import cv2
+        import numpy as np
+
+        if msg.encoding not in ("rgb8", "bgr8"):
+            return None
+        w, h = int(msg.width), int(msg.height)
+        img = np.frombuffer(msg.data, np.uint8)
+        img = (img.reshape(h, int(msg.step))[:, : w * 3] if int(msg.step) != w * 3 else img).reshape(h, w, 3)
+        img = cv2.resize(img, PLACE_SIZE, interpolation=cv2.INTER_AREA)   # small first: the detector works at this size
+        return cv2.cvtColor(img, cv2.COLOR_RGB2BGR) if msg.encoding == "rgb8" else img
+
+    def info(self):
+        return {**self.det.info(time.time()), "fresh": self.fresh, "error": self.error}
+
+
+tracker = CubeTracker()
 operate = Operate()
 target = Target(SETTINGS_FILE)   # Target panel: the target-colour command of the bonus subtask
 target.on_change = lambda: monitor and monitor.publish_target()
@@ -1638,6 +1700,7 @@ async def lifespan(app):
     threading.Thread(target=policy_watch, daemon=True).start()
     threading.Thread(target=eval_watch, daemon=True).start()
     threading.Thread(target=placement_watch, daemon=True).start()
+    threading.Thread(target=tracker.run, daemon=True).start()
     (WORKSPACE / "work").mkdir(exist_ok=True)
     bg.start()
     yield
@@ -1669,7 +1732,7 @@ def status():
         "disk_free_gb": round(usage.free / 1e9, 1),
         "datasets_dir": str(RAW),
         "hf_repo": station.hf_repo(),
-        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "franka_config", "target", "placement"],
+        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "franka_config", "target", "placement", "target_auto"],
         "background": bg.info(),
         "placement": guide.info(operate.dataset or None),
         "eval": {**evals.info(), "live": live.info()},
@@ -2197,7 +2260,7 @@ async def control(action: str, request: Request):
 
 @app.post("/api/target/{action}")
 async def target_control(action: str, request: Request):
-    """Target panel: on, mode, present, set, next."""
+    """Target panel: on, mode, auto, present, set, next."""
     try:
         body = await request.json()
     except Exception:
@@ -2207,6 +2270,7 @@ async def target_control(action: str, request: Request):
     actions = {
         "on": lambda: target.set_enabled(bool(body.get("on")), recording=operate.rec == "recording"),
         "mode": lambda: target.set_mode(body.get("value")),
+        "auto": lambda: target.set_auto(bool(body.get("on"))),
         "present": lambda: target.set_present(body.get("colours") if isinstance(body.get("colours"), list) else []),
         "set": lambda: target.set(body.get("colour"), hand),
         "next": lambda: target.next(hand),
