@@ -10,7 +10,11 @@ No ROS here; server.py publishes message() about 5 times per second and right af
   how closed the hand looked at that moment (from the page's finger bars), and saved into the demo's
   .meta.json. The recorded topic itself is what training uses; the log is for checking.
 
-The choice of on/off, mode and colours in the arena is kept in APE's settings file across restarts.
+- Auto next (off by default; Random mode only): when the cube tracker (place_detect.py, fed by server.py) sees
+  the target cube released over its surface, placed() picks the next target at once, logged with source "auto".
+  The Next button stays as the fallback for a release the tracker missed.
+
+The choice of on/off, mode, auto next and colours in the arena is kept in APE's settings file across restarts.
 """
 import json
 import random
@@ -60,11 +64,12 @@ class Target:
         self.topic = TOPIC
         self.lock = threading.Lock()
         self.on_change = None   # called after every change of what is published (server: publish at once)
-        self.enabled, self.mode, self.present = False, "random", list(COLOURS)
+        self.enabled, self.mode, self.present, self.auto = False, "random", list(COLOURS), False
         try:
             saved = json.loads(self.settings_file.read_text()).get(SETTING) or {}
             self.enabled = bool(saved.get("enabled", False))
             self.mode = saved.get("mode") if saved.get("mode") in MODES else "random"
+            self.auto = bool(saved.get("auto", False))
             present = [c for c in COLOURS if c in (saved.get("present") or COLOURS)]
             self.present = present or list(COLOURS)
         except Exception:
@@ -80,7 +85,7 @@ class Target:
 
     # -- settings ------------------------------------------------------------------------
     def _save(self):
-        update_settings(self.settings_file, **{SETTING: {"enabled": self.enabled, "mode": self.mode, "present": self.present}})
+        update_settings(self.settings_file, **{SETTING: {"enabled": self.enabled, "mode": self.mode, "present": self.present, "auto": self.auto}})
 
     def _changed(self):
         if self.on_change:
@@ -110,6 +115,21 @@ class Target:
             self._save()
         self._changed()
         return ""
+
+    def set_auto(self, on):
+        with self.lock:
+            self.auto = bool(on)
+            self._save()
+        return ""
+
+    def placed(self, hand=None):
+        """The cube tracker saw the target cube placed. Picks the next target if Auto next applies; True if it did."""
+        with self.lock:
+            if not (self.enabled and self.auto and self.mode == "random" and self.colour):
+                return False
+            self._pick("auto", None, hand)
+        self._changed()
+        return True
 
     def set_present(self, colours):
         present = [c for c in COLOURS if c in (colours or [])]
@@ -189,12 +209,14 @@ class Target:
         if self.last_log is None:
             return None
         return {"topic": TOPIC, "classes": list(COLOURS), "colours_in_arena": list(self.present), "mode": self.mode,
+                "auto_next": self.auto,
                 "changes": list(self.last_log)}
 
     def info(self):
         now = self.clock()
         return {
             "enabled": self.enabled, "mode": self.mode, "present": list(self.present), "colours": list(COLOURS),
+            "auto": self.auto,
             "colour": self.colour if self.enabled else None,
             "since": round(now - self.changed_at, 1) if self.changed_at and self.enabled else None,
             "changes": len(self.log) - 1 if self.log else 0,

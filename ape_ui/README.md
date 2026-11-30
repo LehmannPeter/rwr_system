@@ -67,7 +67,20 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      - Each saved demo's `.meta.json` gets `task_command`: the colours in the arena, the mode and every change
        (seconds since the recording started, colour, how it was made, how closed the hand looked). The recorded
        topic is what training uses; this log is for checking.
-     - On/off, mode and *In arena* are kept in `~/.ros/ape_ui_settings.json` (next to *After stopping a recording*).
+     - *Cube tracker* (line under the mode row, since 2026-11-30): from the wrist camera and the hand command,
+       about 10 times per second while the panel is on and a launch runs (`place_detect.py`). It shows the colour
+       of the cube in the hand while the hand is closed, and what the last hand opening was: *placed* (the target
+       cube, opened over the surface of its colour: that colour fills at least 20 % of the wrist image), *wrong
+       cube*, *opened away from its surface* (dropped or put down) or *no cube in the hand* (an empty closing, a
+       near-miss), with counts of placed and not placed.
+     - *Auto next when the cube is placed* (off by default, Random mode only): on *placed*, APE sets the next
+       random target at once, without a click; the change is logged with source `auto`. After any other opening
+       the target stays, so a failed attempt is retried with the same colour. *Next random* (N) stays as the
+       fallback for a release the tracker misses. It works during teleoperation and during a policy run, where
+       it makes a 2.3 run hands-free. Replayed on the recordings s19 + s20: 93 of 95 releases were seen as
+       placed and none of the 3 failed attempts; not yet measured on policy runs, so watch the first runs.
+       With Auto next the command changes at the release, about 1.4 s earlier than by hand in s20.
+     - On/off, mode, Auto next and *In arena* are kept in `~/.ros/ape_ui_settings.json` (next to *After stopping a recording*).
      - A policy trained with the command (rwr_il `task_command.enabled=true`; card 4 says *Takes the
        target-colour command*) is only started while the panel is on with a target set. The inference node
        reads the command from the same topic, pauses while it is missing, older than 1 s or names no single
