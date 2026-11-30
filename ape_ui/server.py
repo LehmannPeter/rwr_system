@@ -42,6 +42,7 @@ from eval_trials import EvalError, EvalTrials, LiveTracker
 import eval_upload
 from background import Background
 from target import Target, TargetError, update_settings
+from placement import Guide, PlacementError
 import franka_config
 WORKSPACE = Path(os.environ.get("RWR_WS", Path.home() / "rwr_humble_ws"))
 DATA = WORKSPACE / "data"  # raw/<session>/, processed/<session>_10hz/, datasets/<version>/, manifest.csv
@@ -779,6 +780,24 @@ class RosMonitor:
             "franka": get("franka", "arm_state"),
         }
 
+    def frame_bgr(self, cam, width=480):
+        """Latest frame of a camera as a BGR image no wider than width, or None if there is no recent frame."""
+        import cv2
+        import numpy as np
+
+        item = self.frames.get(cam)
+        if not item or time.time() - item[0] > 2.0:
+            return None
+        msg = item[1]
+        if msg.encoding not in ("rgb8", "bgr8"):
+            return None
+        img = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.step)[:, : msg.width * 3].reshape(msg.height, msg.width, 3)
+        if msg.encoding == "rgb8":
+            img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+        if img.shape[1] > width:
+            img = cv2.resize(img, (width, int(round(img.shape[0] * width / img.shape[1]))), interpolation=cv2.INTER_AREA)
+        return img
+
     def jpeg(self, cam, width=960, draw=None):
         """Latest frame of a camera as JPEG bytes, or None if there is no recent frame. draw(image) may paint onto it."""
         import cv2
@@ -1370,6 +1389,7 @@ class Operate:
                     raise ControlError("The logger refused to start (it may still be saving).")
                 self.rec, self.rec_started, self.rec_duration, self.message = "recording", time.time(), None, ""
                 target.recording_started(self.rec_started)
+                guide.recording_started(self.rec_started)
             finally:
                 self.rec_starting = False
         return ""
@@ -1382,6 +1402,7 @@ class Operate:
             ok, _ = monitor.call("rec_stop")
             self.rec_duration = time.time() - self.rec_started
             target.recording_stopped()
+            guide.recording_stopped()
             self.rec = "review" if ok else "idle"
         note = "" if ok else "The logger reported no active recording."
         go = self.after_stop if self.after_stop in ("center", "start") else None
@@ -1419,6 +1440,7 @@ class Operate:
                 raise ControlError("There is no stopped demo to discard.")
             self.rec, self.message = "idle", "Demo discarded."
         target.demo_finished()
+        guide.demo_discarded()
         bg.wake()
         return ""
 
@@ -1444,6 +1466,9 @@ class Operate:
                         }
                         if target.meta() is not None:
                             extra["task_command"] = target.meta()   # the Target panel's changes during this demo
+                        placed = guide.demo_saved(self.dataset, self.last_saved)
+                        if placed is not None:
+                            extra["placement"] = placed   # the placement guide: where the cube lay, and the target
                         problem = " ".join(p for p in (problem, station.write_meta(self.dataset, self.last_saved, labels or {}, extra)) if p)
                     if problem:
                         self.message += " " + problem
@@ -1454,6 +1479,7 @@ class Operate:
                 self.message = f"Saving failed: {exc}"
             self.rec = "idle"
             target.demo_finished()
+            guide.demo_discarded()   # nothing left over if the save failed
 
         threading.Thread(target=work, daemon=True).start()
         return ""
@@ -1474,6 +1500,8 @@ class Operate:
             self.rec, self.message = "idle", "The recording launch stopped; the unsaved demo is lost."
             target.recording_stopped()
             target.demo_finished()
+            guide.recording_stopped()
+            guide.demo_discarded()
         policy = bool(monitor and monitor.policy_running)
         return {
             # a live policy also sends arm commands: that is not teleop
@@ -1504,6 +1532,32 @@ class Operate:
 operate = Operate()
 target = Target(SETTINGS_FILE)   # Target panel: the target-colour command of the bonus subtask
 target.on_change = lambda: monitor and monitor.publish_target()
+
+
+def _floor_cm():
+    """The wooden floor's size from station.json ("arena_floor_cm": [white-to-red, blue-to-yellow]), else the estimate."""
+    try:
+        v = json.loads(STATION_FILE.read_text()).get("arena_floor_cm")
+        return (float(v[0]), float(v[1])) if v and len(v) == 2 and 10 < float(v[0]) < 100 and 10 < float(v[1]) < 100 else None
+    except Exception:
+        return None
+
+
+guide = Guide(SETTINGS_FILE, DATA, floor=_floor_cm())   # placement guide: where to put the cube, coverage map
+
+
+def placement_watch():
+    """Background loop: the placement guide looks at the workspace camera about three times per second while it is on."""
+    while True:
+        time.sleep(0.3)
+        try:
+            if guide.mode == "off" or monitor is None:
+                continue
+            img = monitor.frame_bgr(CAMERAS[0])
+            if img is not None:
+                guide.observe(img)
+        except Exception as exc:
+            guide.message = f"Placement guide error: {type(exc).__name__}: {exc}"
 nuc = NucSession()
 teleop = PtyProcess("teleop")
 recording = PtyProcess("recording")
@@ -1583,6 +1637,7 @@ async def lifespan(app):
     threading.Thread(target=operate.supervise, daemon=True).start()
     threading.Thread(target=policy_watch, daemon=True).start()
     threading.Thread(target=eval_watch, daemon=True).start()
+    threading.Thread(target=placement_watch, daemon=True).start()
     (WORKSPACE / "work").mkdir(exist_ok=True)
     bg.start()
     yield
@@ -1614,8 +1669,9 @@ def status():
         "disk_free_gb": round(usage.free / 1e9, 1),
         "datasets_dir": str(RAW),
         "hf_repo": station.hf_repo(),
-        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "franka_config", "target"],
+        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "franka_config", "target", "placement"],
         "background": bg.info(),
+        "placement": guide.info(operate.dataset or None),
         "eval": {**evals.info(), "live": live.info()},
         "time": time.time(),
     }
@@ -2162,6 +2218,38 @@ async def target_control(action: str, request: Request):
     except TargetError as exc:
         raise HTTPException(409, str(exc))
     return {"note": note or "", "target": target.info()}
+
+
+@app.post("/api/placement/{action}")
+async def placement_control(action: str, request: Request):
+    """Placement guide: set (mode, colour, where, surface, pose), skip, back, restart, click."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    rec = operate.rec in ("recording", "review", "saving")
+    actions = {
+        "set": lambda: guide.set(recording=rec, **{k: body[k] for k in ("mode", "colour", "where", "surface", "pose") if k in body}),
+        "skip": lambda: guide.skip(1),
+        "back": lambda: guide.skip(-1),
+        "restart": lambda: guide.restart(),
+        "click": lambda: guide.click(body.get("u"), body.get("v")),
+    }
+    if action not in actions:
+        raise HTTPException(404)
+    if action in ("skip", "back", "restart") and rec:
+        raise HTTPException(409, "Change the target only between recordings.")
+    try:
+        note = actions[action]()
+    except (PlacementError, TypeError, ValueError) as exc:
+        raise HTTPException(409, str(exc))
+    return {"note": note or "", "placement": guide.info(operate.dataset or None)}
+
+
+@app.get("/api/placement/static")
+def placement_static():
+    """The earlier sessions' grasp positions and the failed policy attempts, for the coverage map (does not change while APE runs)."""
+    return guide.static()
 
 
 @app.post("/api/franka/standard")

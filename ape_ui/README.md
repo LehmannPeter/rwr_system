@@ -49,6 +49,33 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
    - *Demo labels* (top of the inputs column): *Cube colour* (red, blue, yellow, mixed),
      *Arena pose*, *Cube cell*, *Cube orientation* (c0, c1, c2). They stay as set until changed. Each saved demo gets a row in
      `data/manifest.csv` with them (the Save button shows the colour it will write).
+   - *Placement guide*, above the labels, **off by default** (`placement.py`, `static/placement_view.js`). It shows
+     where to put the cube before a demo and keeps a map of where the cubes have been. Nothing is painted into the
+     camera images: the overlay is drawn by the page over the Live view's workspace image.
+     - *Single P&P*: choose the cube colour and where: *Foot of surface* or *On surface* (then also the surface;
+       targets about 4 cm apart along that edge, the second round in between), or *On wood* (the least covered cell
+       of the wooden floor for that colour). A dashed square in the workspace image is the target, turned the way
+       the cube should lie; it turns green when the cube is within 1.5 cm. The target moves on when the demo is
+       **saved** and stays when it is discarded. *Back*, *Skip* and *Restart plan* move it by hand. The demo labels
+       (colour, orientation, cube cell such as `foot yellow 3`) follow the target.
+     - *Recovery*: the same targets, plus the failed hand pose to start the demo in (*Cube under thumb*, *Cube under
+       4 fingers*, *Cube at fingertips*).
+     - *Continuous run*: no targets. While a recording runs, every place where the cube comes to rest is logged.
+     - The map has four layers: *Plan* (targets, this session), *All* (every known grasp of this colour within one
+       cell width: sessions s02-s18 from `placement_history.json` plus the log), *Guided* (the log only), *Misses*
+       (failed policy attempts of the last analysed evaluation day).
+     - A cube on the surface of its own colour, and often one touching its foot, is not found by colour. Press
+       *Point at the cube* and click on it in the workspace image, or record anyway: the demo is then logged
+       without a measured position.
+     - The arena is found from the four edges where the surfaces meet the floor. The arm usually covers one edge;
+       that edge is carried along with the visible ones (a shift, not a turn: after turning the arena, move the arm
+       so that the camera sees every edge once). The panel names the edges it has not seen lately.
+     - Stored: one line per placement in `data/placements.csv`, and `placement` in the demo's `.meta.json` (target,
+       measured position in arena cm, how far off). Arena cm: x from the white edge to the red edge, y from the blue
+       edge to the yellow edge. The floor size is an estimate (26 x 33 cm); after measuring it, set
+       `"arena_floor_cm": [white-to-red, blue-to-yellow]` in `static/local/station.json` and restart APE.
+     - Checked on the Training machine only (2026-11-30): `tests/test_placement.py`, and the detection on the first
+       frames of 135 recorded single relocations (arena found in all, cube in 104). Not yet run with the cameras.
    - *Target command (bonus 2.3)*, above the labels, **off by default**. Off: nothing is published and
      recordings have no command, exactly as before. On: APE publishes the target colour as plain text
      (`red`, `blue`, `yellow`) on `/task_description` 5 times per second, the logger records it with every
