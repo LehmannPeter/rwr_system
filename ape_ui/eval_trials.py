@@ -687,6 +687,17 @@ class EvalTrials:
             self.write_csv()
             return trial
 
+    def annotate(self, trial_id, **fields):
+        """Add fields to a saved run's trial.json (e.g. recovery_demo: the demo that took over from it). Raises
+        EvalError while the run is not saved yet; the caller tries again later."""
+        with self._lock:
+            if self.current and self.current.get("id") == trial_id:
+                raise EvalError("That run is still being recorded or saved.")
+            trial = self.get(trial_id)
+            trial.update(fields)
+            self._write(trial)
+            return trial
+
     def write_csv(self):
         rows = []
         for t in sorted(self.trials(), key=lambda t: t["id"]):

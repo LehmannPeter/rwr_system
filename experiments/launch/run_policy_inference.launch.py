@@ -1,4 +1,5 @@
-from launch.actions import DeclareLaunchArgument, OpaqueFunction
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch import LaunchDescription
 from launch_ros.actions import Node
@@ -10,6 +11,13 @@ from ament_index_python.packages import get_package_share_directory
 # that match the training data.
 #
 # ros2 launch experiments run_policy_inference.launch.py policy_ckpt_path:=/path/to/policy.ckpt
+#
+# Teleop recovery mode (APE, since 2026-11-30): recovery_dataset:=<session> also starts what a recording needs, from
+# record_demonstration.launch.py without its cameras, hand controller and keyboard runner (this launch has them):
+# the Rokoko ingress, the retargeter (disabled at start), the arm teleop node (paused) and the logger, writing to
+# <storage_base_path>/<session>/. Nothing of it moves the robot until APE resumes teleop for a take-over; the
+# retargeter and the teleop node publish nothing while disabled / paused, so the policy alone commands the robot.
+# log_images:=false keeps the camera images out of the inference node's log (recovery mode sets it).
 
 def launch_setup(context, *args, **kwargs):
     # Get the launch arguments
@@ -37,6 +45,7 @@ def launch_setup(context, *args, **kwargs):
             "preview": LaunchConfiguration("preview").perform(context) == "true",
             "allow_arm_init": LaunchConfiguration("allow_arm_init").perform(context) == "true",
             "arm_init_pose": ParameterValue(LaunchConfiguration("arm_init_pose"), value_type=str),
+            "log_images": LaunchConfiguration("log_images").perform(context) == "true",
          }]
     )
 
@@ -64,6 +73,20 @@ def launch_setup(context, *args, **kwargs):
                 "hand_controller/hand_cfg_name": "orcahand_v2",
                 "hand_controller/calibrate": False,
             }],
+        ))
+
+    recovery_dataset = LaunchConfiguration("recovery_dataset").perform(context)
+    if recovery_dataset:
+        nodes.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(
+                get_package_share_directory("experiments"), "launch", "record_demonstration.launch.py")),
+            launch_arguments={
+                "oakd_config": "",                    # the cameras run in this launch already
+                "enable_hand_controller": "false",    # so does the hand controller
+                "enable_keyboard_runner": "false",    # APE drives the services
+                "dataset_name": recovery_dataset,
+                "storage_base_path": LaunchConfiguration("storage_base_path").perform(context),
+            }.items(),
         ))
 
     return [*nodes, policy_node]
@@ -115,8 +138,29 @@ def generate_launch_description():
         description="Operator-confirmed [x, y, z, qx, qy, qz, qw] in the configured arm command frame.",
     )
 
+    recovery_dataset_arg = DeclareLaunchArgument(
+        "recovery_dataset",
+        default_value="",
+        description="Teleop recovery mode: session name for the recovery demos. Also starts the Rokoko ingress, retargeter, "
+                    "arm teleop node and logger (record_demonstration.launch.py without cameras and hand controller).",
+    )
+    storage_base_path_arg = DeclareLaunchArgument(
+        "storage_base_path",
+        default_value="tmp",
+        description="Recovery mode: folder that holds the session folders (APE: <data>/raw).",
+    )
+    log_images_arg = DeclareLaunchArgument(
+        "log_images",
+        default_value="true",
+        choices=["true", "false"],
+        description="false: the inference node's log keeps actions and states but not the camera images.",
+    )
+
     # Return the LaunchDescription with all the launch arguments and nodes
     return LaunchDescription([
+        recovery_dataset_arg,
+        storage_base_path_arg,
+        log_images_arg,
         policy_ckpt_arg,
         inference_cfg_arg,
         oakd_config_arg,

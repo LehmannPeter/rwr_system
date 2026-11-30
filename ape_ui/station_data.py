@@ -183,9 +183,14 @@ class Station:
 
     def set_keep(self, session, stem, value):
         """Set the keep column of one demo in manifest.csv (under the lock rwr_data.py uses). Returns the old value."""
-        safe(session), safe(stem)
         if value not in KEEP_VALUES:
             raise DataError(f"keep must be one of {', '.join(KEEP_VALUES)}.")
+        return self.set_field(session, stem, "keep", value)
+
+    def set_field(self, session, stem, column, value):
+        """Set one column of one demo in manifest.csv (under the lock rwr_data.py uses); the other columns stay as they
+        are. Returns the old value."""
+        safe(session), safe(stem)
         path = self.data / "manifest.csv"
         with open(self.data / ".manifest.lock", "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -195,12 +200,12 @@ class Station:
                     cols, rows = list(reader.fieldnames or []), list(reader)
             except FileNotFoundError:
                 raise DataError("There is no manifest.csv yet.")
-            if "keep" not in cols:
-                raise DataError("manifest.csv has no keep column.")
+            if column not in cols:
+                raise DataError(f"manifest.csv has no {column} column" + ("." if column == "keep" else " (rwr_il is older than this APE)."))
             row = next((r for r in rows if r.get("session") == session and Path(r.get("file", "")).stem == stem), None)
             if row is None:
                 raise DataError(f"{session}/{stem} is not in manifest.csv (it is added when the demo is saved).")
-            old, row["keep"] = row.get("keep", ""), value
+            old, row[column] = row.get(column, ""), value
             tmp = path.with_suffix(".csv.tmp")
             with open(tmp, "w", newline="") as f:
                 w = csv.DictWriter(f, fieldnames=cols, lineterminator="\n")
@@ -209,14 +214,18 @@ class Station:
             os.replace(tmp, path)
         return old
 
-    def register(self, session, labels, tail_s=0.0, tail_file=None):
+    def register(self, session, labels, tail_s=0.0, tail_file=None, columns=None):
         """Add the session's new recordings to manifest.csv with the labels chosen in the page.
         tail_s: seconds recorded after the Stop press in tail_file (column tail_s; kept in datasets unless build --cut-tail).
+        columns: more values of that one recording (recovery data: source, policy, eval_run, failure).
         Returns an error text, or "" when it worked."""
         cmd = [sys.executable, str(self.tool), "--data", str(self.data), "scan", "--session", safe(session)]
         tail = []
-        if tail_s and tail_file:
-            tail = [f"--tail-s={float(tail_s):.2f}", "--tail-file=" + safe(Path(tail_file).stem) + ".h5"]
+        cols = {k: " ".join(str(v).split()) for k, v in (columns or {}).items() if k in ("source", "policy", "eval_run", "failure") and v}
+        if (tail_s or cols) and tail_file:
+            # --tail-file: the option's first name, understood by every rwr_il that knows tail_s
+            tail = ["--tail-file=" + safe(Path(tail_file).stem) + ".h5"] + ([f"--tail-s={float(tail_s):.2f}"] if tail_s else [])
+            tail += [f"--{k.replace('_', '-')}={v}" for k, v in cols.items()]
         for flag, key in (("--colour", "colour"), ("--arena", "arena"), ("--cell", "cell"), ("--orientation", "orientation"), ("--lighting", "lighting")):
             value = str(labels.get(key) or "").strip()[:40]
             if value:
@@ -226,12 +235,13 @@ class Station:
             cmd.append("--description=" + description)   # "=" form: the text may start with a dash
         try:
             res = subprocess.run(cmd + tail, capture_output=True, text=True, timeout=60)
-            if tail and res.returncode != 0 and "--tail-s" in res.stderr:
-                # rwr_il without the tail_s column: register the demo anyway, and say that its tail is not cut
+            if tail and res.returncode != 0 and "unrecognized arguments" in res.stderr:
+                # an older rwr_il: register the demo anyway, and say what is missing
                 res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
                 if res.returncode == 0:
-                    return (f"manifest.csv has no tail_s column (rwr_il is older than this APE): the {float(tail_s):.1f} s "
-                            "recorded after Stop are only noted in the demo's .meta.json. Update rwr_il.")
+                    missing = ([f"the {float(tail_s):.1f} s recorded after Stop (tail_s) are only noted in the demo's .meta.json"] if tail_s else []) + \
+                              ([f"its {', '.join(cols)} column(s) stay empty"] if cols else [])
+                    return f"manifest.csv lacks columns of this APE (rwr_il is older): {'; '.join(missing)}. Update rwr_il."
         except Exception as exc:
             return f"manifest.csv was not updated: {exc}"
         return "" if res.returncode == 0 else "manifest.csv was not updated: " + (res.stderr.strip() or res.stdout.strip())[-300:]
@@ -275,6 +285,21 @@ class Station:
             return ""
         except Exception as exc:
             return f"The settings file of this demo was not written: {exc}"
+
+    def update_meta(self, session, stem, path, value):
+        """Set one entry of raw/<session>/<stem>.meta.json, path = keys from the top (e.g. ("recovery", "failure"))."""
+        target = self.raw / safe(session) / (safe(stem) + ".meta.json")
+        try:
+            meta = json.loads(target.read_text())
+        except Exception as exc:
+            raise DataError(f"The settings file of this demo cannot be read: {exc}")
+        node = meta
+        for key in path[:-1]:
+            node = node.setdefault(key, {})
+        node[path[-1]] = value
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps(meta, indent=1))
+        tmp.replace(target)
 
     def _archive_job_args(self, action, dataset):
         a = archive_settings()

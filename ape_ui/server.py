@@ -46,6 +46,7 @@ from placement import Guide, PlacementError
 from place_detect import SIZE as PLACE_SIZE, PlaceDetector, hand_flex
 import franka_config
 import camera_shift
+import recovery as recovery_mode
 import station_check
 WORKSPACE = Path(os.environ.get("RWR_WS", Path.home() / "rwr_humble_ws"))
 DATA = WORKSPACE / "data"  # raw/<session>/, processed/<session>_10hz/, datasets/<version>/, manifest.csv
@@ -1190,6 +1191,8 @@ class Operate:
 
     # teleop ---------------------------------------------------------------
     def teleop_start(self, record=False):
+        if inference.running:
+            raise ControlError("A policy launch is running. In teleop recovery mode use Take over; otherwise stop the policy launch first.")
         if record and self.rec != "idle":
             raise ControlError("Save or discard the previous demo first." if self.rec == "review" else f"The logger is {self.rec}.")
         if record and not monitor.ready("rec_start"):
@@ -1423,7 +1426,9 @@ class Operate:
         return ""
 
     # recording --------------------------------------------------------------
-    def rec_start(self):
+    def rec_start(self, takeover=False):
+        if recovery.active and not takeover:
+            raise ControlError("Teleop recovery mode: recordings start with Take over.")
         _station_guard("recording")
         with self._lock:
             if self.rec != "idle":
@@ -1488,7 +1493,8 @@ class Operate:
             guide.recording_stopped()
             self.rec = "review" if ok else "idle"
         note = "" if ok else "The logger reported no active recording."
-        go = self.after_stop if self.after_stop != "off" else None
+        in_recovery = recovery.active
+        go = self.after_stop if self.after_stop != "off" and not in_recovery else None   # recovery: the policy goes on from here
         if go == "drop_label":
             label = str(colour or "").strip().lower()
             go = f"drop_{label}" if label in DROP_POS else None
@@ -1496,7 +1502,7 @@ class Operate:
                 note = (note + f" The arm stays: the Cube colour label is {label or 'not set'}, so there is no drop pose to go to.").strip()
         try:
             # when the arm returns to a pose right away, keep the fingers powered through the move
-            self.teleop_pause(relax=go is None)
+            self.teleop_pause(relax=go is None and not in_recovery)
         except ControlError as exc:
             note = (note + " " + str(exc)).strip()
         if go:
@@ -1539,7 +1545,8 @@ class Operate:
         bg.wake()
         return ""
 
-    def rec_save(self, labels=None):
+    def rec_save(self, labels=None, recovery=None):
+        """recovery: (manifest columns, .meta.json entry) of a recovery demo (recovery.py), or None."""
         with self._lock:
             if self.rec != "review":
                 raise ControlError("There is no stopped demo to save.")
@@ -1554,7 +1561,8 @@ class Operate:
                     self.last_saved = files[-1]["name"] if files else None
                     self.message = f"Saved {self.last_saved}." if self.last_saved else "Saved."
                     tail = stop.get("tail_s") or 0.0
-                    problem = station.register(self.dataset, labels or {}, tail_s=tail, tail_file=self.last_saved)
+                    problem = station.register(self.dataset, labels or {}, tail_s=tail, tail_file=self.last_saved,
+                                               columns=recovery[0] if recovery else None)
                     if self.last_saved:
                         extra = {
                             "arm_motion_scale": "accurate" if self.accurate else "normal",
@@ -1566,6 +1574,8 @@ class Operate:
                         if target.meta() is not None:
                             extra["task_command"] = target.meta()   # the Target panel's changes during this demo
                         extra["station_check"] = stcheck.meta()   # config files, cameras, controller, code (station_check.py)
+                        if recovery:
+                            extra["recovery"] = recovery[1]   # taken over from a policy: run, interrupted evaluation, failure, timing
                         if camwatch is not None and self.rec_started:
                             # side camera position while this demo was recorded (camera_shift.py), against s04
                             extra["side_camera"] = camwatch.window(self.rec_started, self.rec_started + (self.rec_duration or 0.0))
@@ -1890,6 +1900,7 @@ async def lifespan(app):
     threading.Thread(target=placement_watch, daemon=True).start()
     threading.Thread(target=camera_watch, daemon=True).start()
     threading.Thread(target=station_watch, daemon=True).start()
+    threading.Thread(target=recovery_watch, daemon=True).start()
     threading.Thread(target=tracker.run, daemon=True).start()
     (WORKSPACE / "work").mkdir(exist_ok=True)
     bg.start()
@@ -1910,7 +1921,7 @@ def index():
 @app.get("/api/status")
 def status():
     own = {p.pid for p in PROCS.values() if p.pid}
-    usage = shutil.disk_usage(next(p for p in (RAW, DATA, WORKSPACE, Path.home()) if p.exists()))
+    usage = _disk_usage()
     return {
         "procs": {k: p.info() for k, p in PROCS.items()},
         "external": external_launches(own),
@@ -1922,14 +1933,58 @@ def status():
         "disk_free_gb": round(usage.free / 1e9, 1),
         "datasets_dir": str(RAW),
         "hf_repo": station.hf_repo(),
-        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "franka_config", "target", "placement", "target_auto", "station_check"],
+        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "franka_config", "target", "placement", "target_auto", "station_check", "recovery"],
         "background": bg.info(),
         "placement": guide.info(operate.dataset or None),
         # items: what the box shows; camera: side camera position; check: every value the station check has right now
+        "recovery": recovery.info(),
         "station": {"items": station_items(), "camera": camwatch.status() if camwatch else None, "check": stcheck.meta()},
         "eval": {**evals.info(), "live": live.info()},
         "time": time.time(),
     }
+
+
+def _disk_usage():
+    return shutil.disk_usage(next(p for p in (RAW, DATA, WORKSPACE, Path.home()) if p.exists()))
+
+
+def disk_free_gb():
+    return _disk_usage().free / 1e9
+
+
+recovery = recovery_mode.Recovery(sys.modules[__name__], SETTINGS_FILE)   # teleop recovery mode (recovery.py)
+
+
+def recovery_watch():
+    """Background loop: recovery mode's auto-save, policy restart and run links (recovery.py)."""
+    while True:
+        time.sleep(0.1)
+        try:
+            recovery.watch()
+        except Exception as exc:
+            recovery.message, recovery.level = f"Recovery mode error: {type(exc).__name__}: {exc}", "bad"
+
+
+@app.post("/api/recovery/{action}")
+async def recovery_control(action: str, request: Request):
+    """Teleop recovery mode: takeover {labels}, cancel_resume, settle {value}, failure {label, provoked, apply_to_last}."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    actions = {
+        "takeover": lambda: recovery.take_over(body.get("labels") if isinstance(body.get("labels"), dict) else None),
+        "cancel_resume": recovery.cancel_resume,
+        "settle": lambda: recovery.set_settle(body.get("value")),
+        "failure": lambda: recovery.set_failure(str(body.get("label") or ""), bool(body.get("provoked")), bool(body.get("apply_to_last"))),
+    }
+    if action not in actions:
+        raise HTTPException(404)
+    try:
+        note = await asyncio.to_thread(actions[action])
+    except (recovery_mode.RecoveryError, ControlError) as exc:
+        raise HTTPException(409, str(exc))
+    return {"note": note or "", "recovery": recovery.info(), "operate": operate.info()}
 
 
 def _station_guard(what):
@@ -2106,6 +2161,10 @@ def policy_command(action, override=False):
         raise ControlError("The arm is still moving to a pose. Wait, or stop the move first.")
     if inference.policy_on:
         raise ControlError("The policy is already running." if action == "start" else "Stop the policy first.")
+    if action in ("start", "init_arm") and recovery.operator_has_control():
+        raise ControlError("The operator has control (teleop recovery mode). Wait until the recovery demo is saved.")
+    if action == "start" and recovery.phase == "resuming":
+        recovery.cancel_resume()   # started by hand during the countdown
     if action == "start" and policy_uses_target(inference.run) and not target.message():
         raise ControlError("This policy was trained with the target-colour command. Switch the Target panel on "
                            "(Operate card) and set a target first; without it the policy does not move.")
@@ -2224,19 +2283,37 @@ async def inference_start(request: Request):
     failed = _failed(result)
     if failed and not preview and not body.get("override"):
         raise HTTPException(409, "Not started live, because a check failed: " + "; ".join(failed) + ". Fix it, or confirm in the page that you want to run anyway.")
+    session = str((body.get("recovery") or {}).get("session") or "").strip() if isinstance(body.get("recovery"), dict) else ""
+    if session:
+        if not DATASET_NAME.match(session):
+            raise HTTPException(400, "Session name: letters, digits, _ and - only, starting with a letter or digit, e.g. s22_2026-12-01_opA.")
+        if not preview and disk_free_gb() < recovery_mode.MIN_FREE_GB:
+            raise HTTPException(409, f"Only {disk_free_gb():.0f} GB disk space left: teleop recovery mode needs at least {recovery_mode.MIN_FREE_GB:.0f} GB. Clear transferred demos first.")
     args = ["launch", "experiments", "run_policy_inference.launch.py", f"policy_ckpt_path:={path}", f"preview:={'true' if preview else 'false'}"]
+    if session:   # teleop recovery mode: Rokoko, retargeter, arm teleop and logger too; no images in the inference log
+        args += [f"recovery_dataset:={session}", f"storage_base_path:={RAW}", "log_images:=false"]
     arm_init, pose = not preview, None
     if arm_init:   # lets the node's init_arm command bring the arm to the center pose, the one Move to center uses in the Operate card
         pose = operate.center_pose()
         args += ["allow_arm_init:=true", "arm_init_pose:=[" + ",".join(f"{v:.6f}" for v in pose) + "]"]
     test_cmd = os.environ.get("APE_INFERENCE_TEST_CMD")   # tests only: a stand-in for the launch
     inference.begin(json.loads(test_cmd) + args[3:] if test_cmd else ros2_cmd(*args), run, ckpt, preview, arm_init, pose)
-    operate.reset()
+    operate.reset(dataset=session or None)
+    if session:
+        recovery.launch_started(session, preview)
+    else:
+        recovery.session = None
     return inference.info()
 
 
 @app.post("/api/inference/stop")
-def inference_stop():
+async def inference_stop(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if recovery.active and (recovery.operator_has_control() or operate.rec in ("recording", "review", "saving")) and not body.get("force"):
+        raise HTTPException(409, "A recovery demo is being recorded or saved: stopping the launch now loses it.")
     if inference.running and monitor:
         try:
             monitor.policy_command("stop")   # end the action stream before the nodes go down
@@ -2276,6 +2353,7 @@ def _eval_meta(failed=()):
         "run": inference.run, "ckpt": inference.ckpt, "algo": info.get("algo", ""), "dataset": info.get("dataset", ""),
         "note": "", "failed_checks": list(failed), "rwr_system_commit": _git_commit(),
         "target_at_start": target.message(),
+        "recovery_mode": recovery.trial_meta(),   # started in teleop recovery mode: leave it out of policy comparisons
         "station": {"end_effector_parameters": getattr(monitor, "ee_params", None), "calibration": station.calibration(),
                     "center_yaw_deg": operate.center_yaw(), "hand_temp_start": monitor.tele.get("hand_temp") if monitor else None,
                     # since 2026-11-28: is the robot set up as always, and what the controller on the NUC is running with

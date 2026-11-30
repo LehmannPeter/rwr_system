@@ -161,7 +161,7 @@ def test_tail_keeps_recording_then_stops(S):
         # save: the tail goes to the manifest and the meta
         S.operate.rec_save({"colour": "red"})
         assert wait_for(lambda: S.operate.rec == "idle", WAIT_S)
-        assert S.registered[-1] == {"tail_s": recorded, "tail_file": "20261130_120000.h5"}
+        assert S.registered[-1] == {"tail_s": recorded, "tail_file": "20261130_120000.h5", "columns": None}   # a normal demo: no recovery columns
         meta = json.loads((S.RAW / "syn_test" / "20261130_120000.meta.json").read_text())
         assert meta["stop"]["keep_recording_after_stop"] is True and meta["stop"]["tail_s"] == recorded
         assert S.operate.stop_info is None
@@ -299,6 +299,6 @@ def test_register_with_old_rwr_il_still_registers(S, tmp_path):
     import csv
     st = _station(S, os.environ["RWR_DATA_TOOL_OLD"], tmp_path)
     problem = st.register("s90_2026-11-30_test", {"colour": "red"}, tail_s=2.5, tail_file="20261130_120000.h5")
-    assert "no tail_s column" in problem and ".meta.json" in problem
+    assert "rwr_il is older" in problem and ".meta.json" in problem
     rows = list(csv.DictReader(open(tmp_path / "data" / "manifest.csv")))
     assert len(rows) == 1 and rows[0]["colour"] == "red" and "tail_s" not in rows[0]

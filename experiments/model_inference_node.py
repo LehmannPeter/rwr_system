@@ -125,11 +125,15 @@ class PolicyPlayerAgent(Node):
                 raise ValueError("arm_init_pose must be [x, y, z, qx, qy, qz, qw] with a unit quaternion")
             self.arm_init_target = target
         self.declare_parameter("logfile_root", "")      # root directory for logging
+        # False: the log keeps actions, arm and hand states and debug values, but not the camera images (about 1.4 GB per
+        # minute with them). APE's teleop recovery mode sets it, because the Robot PC's disk fills up during long sittings.
+        self.declare_parameter("log_images", True)
 
         self.declare_parameter("inference_cfg_file", "")
         self.policy_ckpt_path = self.get_parameter("policy_ckpt_path").value
         self.hand_qpos_dim = self.get_parameter("hand_qpos_dim").value
         self.logfile_root = self.get_parameter("logfile_root").value
+        self.log_images = bool(self.get_parameter("log_images").value)
 
         self.control_freq_hz = 10
         self.max_observation_age = 2.0 / self.control_freq_hz
@@ -188,6 +192,7 @@ class PolicyPlayerAgent(Node):
             CameraListener(camera_topic, camera_name, self)
             for camera_topic, camera_name in zip(camera_topics, camera_names)
         ]
+        self.image_keys = set(camera_names)   # left out of the log when log_images is false
 
         # --- Utils ---
         self.bridge = CvBridge()
@@ -300,7 +305,10 @@ class PolicyPlayerAgent(Node):
         # 4) Now open your HDF5 log file
         self.log_filename = os.path.join(self.logfile_root, self.logfile_folder, self.logfile_name)
         self.log_file = h5py.File(self.log_filename, "w")
-        self.get_logger().info(f"Started new log file: {self.log_filename}")
+        self.log_file.attrs["images_logged"] = self.log_images
+        self.get_logger().info(f"Started new log file: {self.log_filename}")   # APE reads the path from this line: keep it alone
+        if not self.log_images:
+            self.get_logger().info("Camera images are not logged (log_images is false).")
         self.step_idx = 0  # Reset step index for the new log file
 
     def stop_logging(self):
@@ -637,6 +645,8 @@ class PolicyPlayerAgent(Node):
             # Log observations in obs_{k} format
             obs_group = self.log_file.create_group(f"step_{self.step_idx}/observations")
             for k, v in obs_dict.items():
+                if not self.log_images and k in self.image_keys:
+                    continue
                 obs_group.create_dataset(f"{k}", data=v)
 
             # Log debug information in dbg/{k} format (if available)

@@ -455,6 +455,20 @@ input[type=range] { width: 100%; }
         <button id="pol-center" hidden title="The same move as Move to center in the Operate card: smooth, about 10 cm per second. Works without the station launch and before or after a policy run, not while the policy drives the arm.">Move to center</button>
       </div>
     </div>
+    <div class="toggle" id="rc-panel" style="display:block; margin:8px 0" title="Teleop recovery mode: while the policy runs, Take over (Operate card, key T) hands the robot to the glove and records your recovery as a demo. Stop ends it (with the tail), the demo is saved and the policy starts again after 3 s.">
+      <div class="row" style="gap:6px 14px; flex-wrap:wrap">
+        <label><input type="checkbox" id="rc-on"> <b>Teleop recovery mode</b></label>
+        <span class="muted" id="rc-session"></span>
+      </div>
+      <div class="row" style="gap:6px 14px; flex-wrap:wrap; margin-top:6px">
+        <label title="What went wrong before the take-over. Stays as set for the next take-overs; Apply to last demo corrects the demo saved last.">Failure <select id="rc-failure"></select></label>
+        <label title="The failure was caused on purpose (cube moved by hand, ...)."><input type="checkbox" id="rc-provoked"> provoked</label>
+        <button id="rc-fix" hidden title="Write this failure label into the last saved recovery demo (manifest.csv and its .meta.json).">Apply to last demo</button>
+        <label title="After the take-over the fingers follow the glove at once; with a settle time the arm waits this long. 0 = arm and fingers together.">Finger settle <input type="number" id="rc-settle" min="0" max="2" step="0.1" style="width:58px"> s</label>
+        <span class="muted" id="rc-disk"></span>
+      </div>
+      <div id="rc-msg"></div>
+    </div>
     <div class="muted" id="pol-info"></div>
     <div id="pol-box" style="display:none; margin-top:12px">
       <div class="op-state idle" id="pol-state"></div>
@@ -670,6 +684,12 @@ async function ctl(action, body) {
 }
 $('op-main').onclick = () => {
   if (!OP) return;
+  if (RC && RC.active) {   // teleop recovery mode: take over, stop the recording, or cancel the policy restart
+    if (RC.phase === 'resuming') return rcPost('cancel_resume');
+    if (RC.phase === 'operator' && OP.rec === 'recording') return ctl('rec_stop', {colour: $('lb-colour').value});
+    if (rcCanTakeOver(RC)) return rcTakeOver();
+    return;
+  }
   if (OP.policyMode) return polGo();
   if (OP.moving) return ctl('move_stop');
   if (OP.rec === 'recording') return ctl('rec_stop', {colour: $('lb-colour').value});
@@ -856,7 +876,26 @@ function renderOperate(s) {
   let state, cls, sub = '', pillT, pillC = '', label, btnCls = 'primary big-btn', mainOn = available;
   const inf = s.procs.inference, polUp = !!(inf && inf.running);
   o.policyMode = !available && polUp;   // a policy launch runs instead of the station launch: this card operates the policy
-  if (o.policyMode) { const v = polView(inf, r); state = v.state; cls = v.cls; sub = v.sub + ' Launch, checks and log: section 4.'; pillT = v.pill; pillC = v.pillC; label = v.go; btnCls = v.goCls; mainOn = v.goOn; }
+  const rc = s.recovery && s.recovery.active ? s.recovery : null;
+  if (rc) {   // teleop recovery mode: who drives the robot decides what the big button does
+    const ph = rc.phase;
+    o.policyMode = false;
+    if (ph === 'operator' && o.rec === 'recording' && o.stopping_in != null) { state = `Stopping in ${o.stopping_in.toFixed(1)} s`; cls = 'rec'; pillT = 'Recording the tail'; pillC = 'bad busy'; label = 'Stop now'; btnCls = 'rec big-btn'; sub = 'Keep moving naturally: this tail is the continuation of your last moves, used as their targets in training. Do not hold still: still end frames are trimmed away.'; }
+    else if (ph === 'operator') { state = 'Operator drives · recording'; cls = 'rec'; pillT = 'Recovery demo'; pillC = 'bad busy'; label = 'Stop recording'; btnCls = 'rec big-btn'; sub = 'Recover and place the cube, then press Stop. The demo is saved by itself and the policy starts again.'; }
+    else if (ph === 'taking_over') { state = 'Taking over…'; cls = 'warn'; pillT = 'Taking over'; pillC = 'warn busy'; label = 'Take over'; mainOn = false; }
+    else if (ph === 'saving') { state = 'Saving the recovery demo…'; cls = 'warn'; pillT = 'Saving'; pillC = 'warn busy'; label = 'Take over'; mainOn = false; sub = 'The arm holds its position.'; }
+    else if (ph === 'resuming') { state = `Policy starts again in ${Math.ceil(rc.resume_in || 0)} s`; cls = 'warn'; pillT = 'Policy restart'; pillC = 'warn busy'; label = 'Cancel restart'; btnCls = 'big-btn'; sub = 'Keep clear: the arm moves by itself when the countdown ends.'; }
+    else {
+      const can = rcCanTakeOver(rc);
+      state = rc.preview ? (ph === 'policy' ? 'Preview: the policy runs, nothing is sent to the robot' : 'Preview: policy stopped')
+        : ph === 'policy' ? 'Policy drives' : ph === 'aborted' ? 'Take-over aborted: policy stopped, arm holding' : 'Nobody drives (policy stopped)';
+      cls = ph === 'aborted' ? 'bad' : ph === 'policy' ? 'ok' : 'idle'; pillT = ph === 'policy' ? 'Policy running' : 'Recovery mode'; pillC = ph === 'policy' ? 'ok' : '';
+      label = 'Take over (T)'; btnCls = 'rec big-btn'; mainOn = can;
+      sub = rc.preview ? 'Preview: the policy drives nothing, so there is nothing to take over. Compare the Prediction time in card 4.'
+        : can ? 'Hold the glove where the robot hand is, then Take over: the policy stops and your recovery is recorded.' : 'Take-over not possible now: ' + (rc.problems || []).join('; ') + '.';
+    }
+  }
+  else if (o.policyMode) { const v = polView(inf, r); state = v.state; cls = v.cls; sub = v.sub + ' Launch, checks and log: section 4.'; pillT = v.pill; pillC = v.pillC; label = v.go; btnCls = v.goCls; mainOn = v.goOn; }
   else if (!available) { state = 'Start a launch below first'; cls = 'idle'; pillT = 'Not available'; label = 'Start teleop'; mainOn = false; }
   else if (o.moving) { state = 'Moving to the ' + o.moving + '…'; cls = 'warn'; pillT = 'Arm moving'; pillC = 'warn busy'; label = 'Stop move'; btnCls = 'rec big-btn'; sub = 'About ' + Math.ceil(o.move_left) + ' s left. The arm moves by itself: keep clear.'; }
   else if (o.rec === 'recording' && o.stopping_in != null) { state = `Stopping in ${o.stopping_in.toFixed(1)} s`; cls = 'rec'; pillT = 'Recording the tail'; pillC = 'bad busy'; label = 'Stop now'; btnCls = 'rec big-btn'; sub = 'Keep moving naturally: this tail is the continuation of your last moves, used as their targets in training. Do not hold still: still end frames are trimmed away.'; }
@@ -881,11 +920,12 @@ function renderOperate(s) {
   pill($('op-pill'), pillT, pillC);
   if (main.textContent !== label) main.textContent = label;
   main.className = btnCls; main.disabled = !mainOn || busy || (o.policyMode && polBusy);
-  const main2 = $('op-main2'), pausedIdle = available && !o.moving && !o.active && o.rec === 'idle';   // paused and nothing pending
+  if (rc) { for (const id of ['op-main2', 'op-rec-only', 'op-review']) $(id).style.display = 'none'; }
+  const main2 = $('op-main2'), pausedIdle = !rc && available && !o.moving && !o.active && o.rec === 'idle';   // paused and nothing pending
   main2.style.display = (pausedIdle && haveLog) ? '' : 'none'; main2.disabled = !mainOn || busy;
   const pauseOnly = $('op-rec-only');   // while teleop runs with a logger: a way to pause without recording
-  pauseOnly.style.display = (o.active && haveLog && o.rec === 'idle' && !o.mustPause) ? '' : 'none'; pauseOnly.textContent = 'Pause teleop';
-  $('op-review').style.display = o.rec === 'review' ? 'flex' : 'none';
+  pauseOnly.style.display = (!rc && o.active && haveLog && o.rec === 'idle' && !o.mustPause) ? '' : 'none'; pauseOnly.textContent = 'Pause teleop';
+  $('op-review').style.display = o.rec === 'review' && !rc ? 'flex' : 'none';   // recovery demos are saved without review
   $('op-msg').innerHTML = o.message ? `<div class="note warn">${esc(o.message)}</div>` : '';
   // without a launch only Move to center stays usable (the server's arm mover); the other switches need the launch
   const moverRows = [$('op-center').closest('.toggle'), $('op-drops').closest('.toggle')], keepCenter = (s.features || []).includes('mover');
@@ -1228,8 +1268,19 @@ async function polLaunch(preview) {
     if (bad.length) msg += '\n\nStart live anyway, although a check failed?';
     if (!confirm(msg)) return;
   }
+  const rcOn = $('rc-on').checked;
+  let recovery;
+  if (rcOn) {   // the recovery demos go to their own session, numbered like any other (card 2)
+    updateSession(); const name = sessionName(), clash = name ? sessionClash() : null;
+    if (!name) return toast('Teleop recovery mode: set a session number in card 2 first.');
+    if (clash) return toast(`Session number ${sesNumber(name)} is already used by ${clash.name}. Press New in card 2 for the next free number.`);
+    const d = DS.find(x => x.name === name);
+    if (d && d.demos.length && !confirm(`Session ${name} has ${d.demos.length} demo(s) already. Recovery demos should have a session of their own. Add to it anyway?`)) return;
+    if (!confirm(`Teleop recovery mode, session ${name}${preview ? ' (preview: take-over is off)' : ''}.\n\nThe Rokoko gloves, the retargeter, the arm teleop and the logger start with the policy launch. Keep recording after Stop is switched on. Every take-over is saved as a demo of this session, labelled recovery.`)) return;
+    recovery = {session: name};
+  }
   $('inference-details').open = true;
-  await post('/api/inference/start', {run, ckpt, preview, override: !preview && bad.length > 0});
+  await post('/api/inference/start', {run, ckpt, preview, override: !preview && bad.length > 0, recovery});
 }
 async function polCmd(action, body) {
   if (polBusy) return; polBusy = true;
@@ -1247,9 +1298,56 @@ async function polGo() {   // the big button: start or stop the loaded policy
   }
   polCmd('start', {override});
 }
+/* ---------- teleop recovery mode (card 4 + Operate card) ---------- */
+let RC = null;
+async function rcPost(action, body) { const r = await post('/api/recovery/' + action, body || {}); if (r && r.note) toast(r.note, true); refresh(); return r; }
+function rcLabels() { return {colour: $('lb-colour').value, arena: $('lb-arena').value.trim(), cell: $('lb-cell').value.trim(), orientation: $('lb-orient').value, lighting: $('lb-light').value, description: $('lb-desc').value.trim()}; }
+async function rcTakeOver() { if (!busy) { busy = true; try { await rcPost('takeover', {labels: rcLabels()}); } finally { busy = false; } } }
+const rcCanTakeOver = r => !!(r && r.active && !r.preview && ['idle', 'policy', 'aborted'].includes(r.phase) && !(r.problems || []).length);
+$('rc-failure').onchange = $('rc-provoked').onchange = () => rcPost('failure', {label: $('rc-failure').value, provoked: $('rc-provoked').checked});
+$('rc-fix').onclick = () => { if (RC && RC.last_demo && confirm(`Set the failure of ${RC.last_demo.file} to "${$('rc-failure').value || 'none'}${$('rc-provoked').checked ? ', provoked' : ''}"?`)) rcPost('failure', {label: $('rc-failure').value, provoked: $('rc-provoked').checked, apply_to_last: true}); };
+$('rc-settle').onchange = () => rcPost('settle', {value: $('rc-settle').value});
+try { $('rc-on').checked = localStorage.getItem('rc_on') === '1'; } catch (e) {}
+$('rc-on').onchange = () => { try { localStorage.setItem('rc_on', $('rc-on').checked ? '1' : '0'); } catch (e) {} };
+document.addEventListener('keydown', e => {   // T: take over (only while the policy may be taken over)
+  if (e.key !== 't' && e.key !== 'T' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  const t = e.target, tag = t && t.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable) || (t && t.closest && t.closest('.xterm'))) return;
+  if (rcCanTakeOver(RC)) { e.preventDefault(); rcTakeOver(); }
+});
+function renderRecovery(s) {   // absent with a server from before 2026-11-30: the panel stays as it is
+  const r = s.recovery; RC = r || null;
+  if (!r) return;
+  if (!$('rc-failure').options.length) $('rc-failure').innerHTML = '<option value="">none</option>' + r.failures.map(f => `<option value="${esc(f.key)}">${esc(f.label)}</option>`).join('');
+  if (document.activeElement !== $('rc-failure') && $('rc-failure').value !== (r.failure.label || '')) $('rc-failure').value = r.failure.label || '';
+  $('rc-provoked').checked = !!r.failure.provoked;
+  if (document.activeElement !== $('rc-settle')) $('rc-settle').value = r.settle_s;
+  if (r.active) { $('rc-on').checked = true; $('rc-on').disabled = true; } else $('rc-on').disabled = !!(INF && INF.running);
+  updateSession();
+  const name = r.active ? r.session : sessionName();
+  $('rc-session').innerHTML = r.active ? `Session <code>${esc(r.session)}</code>${r.preview ? ' · preview: take-over is off' : ''} · ${{idle: 'nobody drives', policy: r.preview ? 'the policy runs (preview)' : 'the policy drives', taking_over: 'taking over…', operator: 'the operator drives, recording', saving: 'saving the demo…', resuming: 'policy restart in ' + Math.ceil(r.resume_in || 0) + ' s', aborted: 'take-over aborted'}[r.phase] || r.phase}`
+    : name ? `Recovery demos go to session <code>${esc(name)}</code> (card 2's number and operator), labelled recovery.` : 'Set a session number in card 2.';
+  const free = s.disk_free_gb;
+  $('rc-disk').innerHTML = free == null ? '' : `Free disk ${free} GB` + (free < r.min_free_gb ? ` <b style="color:var(--bad)">(take-over needs ${r.min_free_gb} GB)</b>` : '');
+  $('rc-fix').hidden = !r.last_demo;
+  if (r.last_demo) $('rc-fix').title = `Write this failure label into ${r.last_demo.file} (now: ${r.last_demo.failure || 'none'}).`;
+  const probs = r.active && ['idle', 'policy', 'aborted'].includes(r.phase) && !r.preview && (r.problems || []).length ? `<div class="note warn">Take-over not possible now: ${esc(r.problems.join('; '))}.</div>` : '';
+  const msg = r.message ? `<div class="note ${r.level === 'bad' ? 'bad' : r.level === 'ok' ? 'ok' : 'warn'}">${esc(r.message)}</div>` : '';
+  const h = msg + probs;
+  if ($('rc-msg').innerHTML !== h) $('rc-msg').innerHTML = h;
+}
 $('pol-preview').onclick = () => polLaunch(true);
 $('pol-live').onclick = () => polLaunch(false);
-$('pol-stop').onclick = () => post('/api/inference/stop');
+$('pol-stop').onclick = async () => {   // refused (409) while a recovery demo is recorded or saved: it would be lost
+  try {
+    const r = await fetch('/api/inference/stop', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    if (r.status === 409) {
+      const j = await r.json().catch(() => ({}));
+      if (confirm((j.detail || 'A recovery demo is being recorded or saved.') + '\n\nStop the launch anyway? That demo is lost.')) await post('/api/inference/stop', {force: true});
+    } else if (!r.ok) { const j = await r.json().catch(() => ({})); toast(j.detail || ('Request failed: ' + r.status)); }
+  } catch (e) { toast('The dashboard server is not answering.'); }
+  refresh();
+};
 $('pol-go').onclick = polGo;
 $('pol-reset').onclick = () => polCmd('reset');
 // A launch started by a server from before this change still goes to the demos' start pose: say what will really happen.
@@ -1594,6 +1692,7 @@ function render(s) {
   $('offline').style.display = 'none';
   try { renderFrankaConfig(s); } catch (e) { console.error('franka settings box', e); }
   try { renderStation(s); } catch (e) { console.error('station check box', e); }
+  try { renderRecovery(s); } catch (e) { console.error('recovery panel', e); }
   renderOperate(s); renderExtras(s);
   try { renderEval(s); delete document.body.dataset.evalError; } catch (e) { console.error('test card', e); document.body.dataset.evalError = String(e && e.stack || e).slice(0, 300); }
   try { renderPolicy(s); delete document.body.dataset.policyError; } catch (e) { console.error('policy card', e); document.body.dataset.policyError = String(e && e.stack || e).slice(0, 300); }   // a fault here must not stop the rest of the page

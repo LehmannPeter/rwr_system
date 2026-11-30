@@ -469,6 +469,51 @@ edge of the image.
 Not checked yet: brightness against the *Lighting* label (auto-exposure evens day and night out, so a
 useful rule needs its own study).
 
+## Teleop recovery mode (card 4 + Operate card)
+
+Since 2026-11-30 (`recovery.py`): while a policy runs, the operator can take over with the glove, and the
+take-over is recorded as a demo, to collect recovery data from the policy's own failures (also provoked ones,
+e.g. by moving the cube).
+
+- **Start**: tick *Teleop recovery mode* in card 4, then *Start live*. The recovery demos go to their own
+  session, named from card 2's *Session no.* and *Operator* (same numbering rule; press *New* there for a free
+  number). The policy launch then also starts the Rokoko ingress, the retargeter (disabled), the arm teleop node
+  (paused) and the logger (`run_policy_inference.launch.py recovery_dataset:=<session>`, which includes
+  `record_demonstration.launch.py` without its cameras, hand controller and keyboard runner). The inference node
+  logs no camera images in this mode (`log_images:=false`; actions, states and timing stay), and *Keep recording
+  after Stop* is switched on. A live start needs at least 20 GB of free disk. *Start preview* with the box ticked
+  starts the same launch with the policy in preview and take-over off: to compare *Prediction time* with and
+  without the retargeter running on the GPU.
+- **Take over** (Operate card, big button or key **T**, only while nothing is pending): checks first (glove
+  data, logger idle, robot ready, at least 20 GB free, no unconfirmed station check item); then the policy is
+  stopped and its evaluated run ends with `end_reason` `takeover`; APE waits until the policy's arm commands
+  have ended (at most 1.5 s), starts the recording, switches the fingers to the glove, waits *Finger settle*
+  (card 4, default 0 s) and resumes arm teleop. Arm teleop starts from the arm's measured pose, so the arm does
+  not jump; the fingers go to the glove pose at once, so hold the glove roughly like the robot hand. The time
+  from the press to the arm following is shown and stored.
+- **Abort**: if a step fails (the policy's commands do not stop, the retargeter or the arm teleop refuses), the
+  take-over is broken off: the policy stays stopped, teleop is paused (the arm holds its position), a recording
+  that had started is dropped, and the page says why in red. Nothing is recorded.
+- **Stop**: *Stop recording* ends the take-over with the tail (keep moving naturally, do not hold still: it is kept as the targets of the last moves, and still end frames are trimmed away). There is no review: the
+  demo is saved as it is, labelled `recovery`, and the policy starts again after a 3 s countdown (*Cancel
+  restart* in the Operate card stops that). No after-stop move in this mode, and the fingers stay powered.
+  A bad demo is removed afterwards with *Discard* in the demo list.
+- **Failure label** (card 4): missed grasp, dropped cube, wrong surface, stuck, cube pushed away, two cubes
+  grasped, collision, other, plus *provoked*. It stays as set for the next take-overs; *Apply to last demo*
+  corrects the demo saved last (`manifest.csv` and its `.meta.json`).
+- **What is stored**: only the operator's part, from the take-over to the Stop press plus the tail. The demo's
+  `.meta.json` gets `recovery` (policy run/checkpoint, the interrupted evaluated run, failure, settle time,
+  timing of the take-over) and `manifest.csv` the columns `source` = `policy_recovery`, `policy`, `eval_run`,
+  `failure` and `tail_s` (rwr_il branch `manifest-columns`; `rwr_data.py build --source teleop` leaves recovery
+  data out). The interrupted run's `trial.json` gets `recovery_demo` once it is saved; runs started in this mode
+  have `recovery_mode` set, so policy comparisons can leave them out.
+- Stopping the launch while a recovery demo is recorded or saved is refused (it would be lost); the page offers
+  to stop anyway. While the recovery launch runs, *Start teleop* and *Start recording* are refused (take over
+  instead), and *Start policy* is refused while the operator has control.
+
+Not yet measured on the robot: how long the logger takes to start (the first frames of a recovery demo), how
+long a save takes (estimated 4 s for 15 s), and whether the retargeter slows the policy down (preview).
+
 ## Stopping
 
 Stop teleop/recording and the controller with the page's buttons **before** closing the
