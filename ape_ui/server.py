@@ -81,6 +81,16 @@ COIL_ADJUST_FILE = Path(os.environ.get("APE_COIL_ADJUST_FILE", Path.home() / ".r
 SETTINGS_FILE = Path(os.environ.get("APE_SETTINGS_FILE", Path.home() / ".ros" / "ape_ui_settings.json"))
 HAND_SETTLE_S = 1.0  # "Start teleop + recording": time for the fingers to reach the glove pose before the arm and the recording start
 CENTER_POS = (0.45, 0.0, 0.40)  # must match the teleop node's center_position parameter
+# Drop poses: mean measured hand position at the release over each colour's surface (arena pose a0, s02-s20),
+# 4 cm higher, with the center pose's orientation. Must match the teleop node's drop_<colour>_position + drop_raise.
+DROP_RAISE_M = 0.04
+DROP_POS = {c: (x, y, z + DROP_RAISE_M) for c, (x, y, z) in
+            {"red": (0.669, 0.039, 0.301), "blue": (0.441, 0.236, 0.262), "yellow": (0.496, -0.180, 0.274)}.items()}
+AFTER_STOP = ("off", "center", "start", "drop_red", "drop_blue", "drop_yellow", "drop_label")
+# "Keep recording after Stop": the logger stops this long after the press. 2.0 s = one action chunk (rwr_il T_target 20 at 10 Hz):
+# an episode's last 20 frames are never training observations, so the tail is only the targets of the last moves before
+# the press. Configurable per station: "stop_tail_s" in the settings file (0.5-10 s).
+STOP_TAIL_S = 2.0
 
 NUC_HOST = "paco"
 FRANKA_PARAM_SERVICES = f"/{NUC_HOST}/{SIDE}_param_service_server"   # set_tcp_frame, set_stiffness_frame, set_load
@@ -521,6 +531,9 @@ class RosMonitor:
         "pause": (f"/franka_teleop/{SIDE}/pause", "Trigger"),
         "move2init": (f"/franka_teleop/{SIDE}/move2init", "Trigger"),
         "move2center": (f"/franka_teleop/{SIDE}/move2center", "Trigger"),
+        "move2drop_red": (f"/franka_teleop/{SIDE}/move2drop_red", "Trigger"),
+        "move2drop_blue": (f"/franka_teleop/{SIDE}/move2drop_blue", "Trigger"),
+        "move2drop_yellow": (f"/franka_teleop/{SIDE}/move2drop_yellow", "Trigger"),
         "accurate": (f"/franka_teleop/{SIDE}/set_accurate_mode", "SetBool"),
         "set_start": (f"/franka_teleop/{SIDE}/set_start_pose_here", "Trigger"),
         "hand_follow": (f"/{SIDE}/retargeter/set_enabled", "SetBool"),
@@ -1060,20 +1073,37 @@ class Operate:
         self.relax_after_start = False
         self.move_check = None
         self._lock = threading.Lock()
-        self.after_stop = "off"   # where the arm goes after "Stop recording and pause": off | center | start
+        # where the arm goes after "Stop recording and pause": off | center | start | drop_<colour> | drop_label
+        # (drop_label: the drop pose of the demo's Cube colour label, sent by the page with the stop)
+        self.after_stop = "off"
+        self.stop_tail = False    # "Keep recording after Stop": the logger stops tail_len seconds after the press
+        self.tail_len = STOP_TAIL_S
+        self.stop_at = None       # while a tail runs: (time of the press, time the logger is stopped, colour label)
+        self.stop_info = None     # of the stopped demo: when Stop was pressed and how long the logger ran on
         try:
-            value = json.loads(SETTINGS_FILE.read_text()).get("after_stop", "off")
-            self.after_stop = value if value in ("off", "center", "start") else "off"
+            saved = json.loads(SETTINGS_FILE.read_text())
+            value = saved.get("after_stop", "off")
+            self.after_stop = value if value in AFTER_STOP else "off"
+            self.stop_tail = bool(saved.get("stop_tail", False))
+            tail = float(saved.get("stop_tail_s", STOP_TAIL_S))
+            self.tail_len = tail if 0.5 <= tail <= 10.0 else STOP_TAIL_S
         except Exception:
             pass
 
     def set_after_stop(self, value):
-        if value not in ("off", "center", "start"):
-            raise ControlError("Choose off, center or start.")
+        if value not in AFTER_STOP:
+            raise ControlError("Choose off, center, start, a drop pose or the demo's colour.")
         if value == "start" and not self.start_pose()["saved"]:
             raise ControlError("No custom pose is saved yet. Set one first.")
         self.after_stop = value
         update_settings(SETTINGS_FILE, after_stop=value)   # merged: the Target panel keeps its settings there too
+        return ""
+
+    def set_stop_tail(self, on):
+        if self.stop_at:
+            raise ControlError("A recording is stopping right now. Change it afterwards.")
+        self.stop_tail = bool(on)
+        update_settings(SETTINGS_FILE, stop_tail=self.stop_tail)
         return ""
 
     def reset(self, dataset=None):
@@ -1081,6 +1111,7 @@ class Operate:
         self.message, self.accurate, self.torque, self.dataset = "", False, True, dataset
         self.relax_after_start = True   # switch the hand torque off once the hand node is up
         self.move_check = None          # (time when a smooth move ends, what it was)
+        self.stop_at, self.stop_info = None, None
 
     def _torque(self, on):
         """Hand torque on/off if the hand node is there. Returns a note on failure, never raises."""
@@ -1274,6 +1305,12 @@ class Operate:
     def move2center(self):
         return self._move("move2center", "center pose", CENTER_POS, self.center_pose()[3:])
 
+    def move2drop(self, colour):
+        """Smooth move to the drop pose of one cube colour, palm down like the center pose."""
+        if colour not in DROP_POS:
+            raise ControlError("Choose red, blue or yellow.")
+        return self._move(f"move2drop_{colour}", f"{colour} drop pose", DROP_POS[colour], self.center_pose()[3:])
+
     @staticmethod
     def center_yaw():
         import json
@@ -1395,18 +1432,54 @@ class Operate:
                 self.rec_starting = False
         return ""
 
-    def rec_stop(self):
-        """Stop the recording, then pause teleop: the keyboard runner's order."""
+    def rec_stop(self, colour=None, now=False):
+        """Stop button while recording. With "Keep recording after Stop" on, the recording and teleop go on for
+        tail_len seconds and then stop by themselves (the tail gives the last moves before the press their future action
+        targets; manifest.csv and the .meta.json record its length); a second press, or now=True, stops at once. colour: the page's Cube colour label, for
+        the after-stop choice drop_label."""
         with self._lock:
             if self.rec != "recording":
                 raise ControlError("No recording is running.")
+            pressed = time.time()
+            if self.stop_at:                       # second press during the tail: stop now
+                pressed, colour, now = self.stop_at[0], self.stop_at[2], True
+            elif self.stop_tail and not now:
+                self.stop_at = (pressed, pressed + self.tail_len, colour)
+                threading.Thread(target=self._stop_after_tail, args=(self.stop_at,), daemon=True).start()
+                return f"Recording goes on for {self.tail_len:g} s: keep moving naturally. Press again to stop now."
+        return self._finish_stop(pressed, colour)
+
+    def _stop_after_tail(self, pending):
+        time.sleep(max(0.0, pending[1] - time.time()))
+        with self._lock:
+            if self.stop_at is not pending or self.rec != "recording":
+                return                             # stopped by a second press, or the launch went away
+        note = self._finish_stop(pending[0], pending[2], pending=pending)
+        if note:
+            self.message = note
+
+    def _finish_stop(self, pressed, colour, pending=None):
+        """Stop the logger, then pause teleop (the keyboard runner's order) and start the after-stop move."""
+        with self._lock:
+            if self.rec != "recording" or (pending is not None and self.stop_at is not pending):
+                return ""
+            self.stop_at = None
             ok, _ = monitor.call("rec_stop")
-            self.rec_duration = time.time() - self.rec_started
+            stopped = time.time()
+            self.rec_duration = stopped - self.rec_started
+            # tail_s: how long the logger ran after the press (0 without a tail); kept in datasets unless build --cut-tail
+            self.stop_info = {"stop_pressed_at_s": round(pressed - self.rec_started, 2),
+                              "tail_s": round(max(0.0, stopped - pressed), 2) if stopped - pressed > 0.2 else 0.0}
             target.recording_stopped()
             guide.recording_stopped()
             self.rec = "review" if ok else "idle"
         note = "" if ok else "The logger reported no active recording."
-        go = self.after_stop if self.after_stop in ("center", "start") else None
+        go = self.after_stop if self.after_stop != "off" else None
+        if go == "drop_label":
+            label = str(colour or "").strip().lower()
+            go = f"drop_{label}" if label in DROP_POS else None
+            if go is None:
+                note = (note + f" The arm stays: the Cube colour label is {label or 'not set'}, so there is no drop pose to go to.").strip()
         try:
             # when the arm returns to a pose right away, keep the fingers powered through the move
             self.teleop_pause(relax=go is None)
@@ -1417,10 +1490,11 @@ class Operate:
         return note
 
     def rec_stop_no_return(self):
-        """Stop the recording and pause teleop without the automatic return move (used before a controller restart)."""
+        """Stop the recording and pause teleop at once, without a tail or the automatic return move (used before a
+        controller restart)."""
         keep, self.after_stop = self.after_stop, "off"
         try:
-            return self.rec_stop()
+            return self.rec_stop(now=True)
         finally:
             self.after_stop = keep
 
@@ -1430,16 +1504,22 @@ class Operate:
         while time.time() < end and monitor.commands_flowing:
             time.sleep(0.1)
         try:
-            self.move2center() if where == "center" else self.move2init()
+            if where == "center":
+                self.move2center()
+            elif where == "start":
+                self.move2init()
+            else:
+                self.move2drop(where[len("drop_"):])
         except ControlError as exc:
             self._torque(False)
-            self.message = f"The arm did not return to the {'center' if where == 'center' else 'custom'} pose: {exc}"
+            what = {"center": "center pose", "start": "custom pose"}.get(where, where[len("drop_"):] + " drop pose")
+            self.message = f"The arm did not return to the {what}: {exc}"
 
     def rec_discard(self):
         with self._lock:
             if self.rec != "review":
                 raise ControlError("There is no stopped demo to discard.")
-            self.rec, self.message = "idle", "Demo discarded."
+            self.rec, self.message, self.stop_info = "idle", "Demo discarded.", None
         target.demo_finished()
         guide.demo_discarded()
         bg.wake()
@@ -1450,6 +1530,7 @@ class Operate:
             if self.rec != "review":
                 raise ControlError("There is no stopped demo to save.")
             self.rec, self.message = "saving", ""
+            stop = self.stop_info or {}
 
         def work():
             try:
@@ -1458,12 +1539,15 @@ class Operate:
                     files = self.files()
                     self.last_saved = files[-1]["name"] if files else None
                     self.message = f"Saved {self.last_saved}." if self.last_saved else "Saved."
-                    problem = station.register(self.dataset, labels or {})
+                    tail = stop.get("tail_s") or 0.0
+                    problem = station.register(self.dataset, labels or {}, tail_s=tail, tail_file=self.last_saved)
                     if self.last_saved:
                         extra = {
                             "arm_motion_scale": "accurate" if self.accurate else "normal",
                             "glove_direction_yaw_deg": self.coil_yaw(),
                             "end_effector_parameters": getattr(monitor, "ee_params", None),
+                            # when Stop was pressed (s into the recording) and how long it went on after (the tail)
+                            "stop": {**stop, "keep_recording_after_stop": tail > 0},
                         }
                         if target.meta() is not None:
                             extra["task_command"] = target.meta()   # the Target panel's changes during this demo
@@ -1478,7 +1562,7 @@ class Operate:
                     self.message = "The logger could not save: no recording found."
             except ControlError as exc:
                 self.message = f"Saving failed: {exc}"
-            self.rec = "idle"
+            self.rec, self.stop_info = "idle", None
             target.demo_finished()
             guide.demo_discarded()   # nothing left over if the save failed
 
@@ -1498,7 +1582,7 @@ class Operate:
         files = self.files()
         logger = monitor.ready("rec_start") if monitor else False
         if not logger and self.rec in ("recording", "review"):
-            self.rec, self.message = "idle", "The recording launch stopped; the unsaved demo is lost."
+            self.rec, self.message, self.stop_at = "idle", "The recording launch stopped; the unsaved demo is lost.", None
             target.recording_stopped()
             target.demo_finished()
             guide.recording_stopped()
@@ -1511,6 +1595,10 @@ class Operate:
             "hand_following": monitor.hand_following if monitor else False,
             "rec": self.rec,
             "rec_elapsed": (time.time() - self.rec_started) if self.rec == "recording" else self.rec_duration,
+            "stop_tail": self.stop_tail,
+            "tail_len": self.tail_len,
+            "stopping_in": max(0.0, self.stop_at[1] - time.time()) if self.stop_at and self.rec == "recording" else None,
+            "tail_s": (self.stop_info or {}).get("tail_s") if self.rec in ("review", "saving") else None,
             "dataset": self.dataset,
             "demo_count": len(files),
             "last_files": files[-3:],
@@ -1522,6 +1610,7 @@ class Operate:
             "after_stop": self.after_stop,
             "start_pose": self.start_pose(),
             "center": {"position": list(CENTER_POS), "distance": self._distance(CENTER_POS), "yaw_deg": self.center_yaw()},
+            "drops": {c: {"position": [round(v, 3) for v in pos], "distance": self._distance(pos)} for c, pos in DROP_POS.items()},
             "max_move": MAX_MOVE_M,
             "near_limit": [{"joint": j, "margin": round(m, 1)} for j, m in self.joints_near_limit(12.0)],
             "moving": monitor.move_what if monitor and monitor.moving else "",
@@ -2236,16 +2325,18 @@ async def control(action: str, request: Request):
         "teleop_pause": operate.teleop_pause,
         "move2init": operate.move2init,
         "move2center": operate.move2center,
+        "move2drop": lambda: operate.move2drop(body.get("colour")),
         "move_stop": operate.move_stop,
         "center_yaw": lambda: operate.set_center_yaw(body.get("value")),
         "after_stop": lambda: operate.set_after_stop(body.get("value")),
+        "stop_tail": lambda: operate.set_stop_tail(on),
         "set_start": operate.set_start,
         "accurate": lambda: operate.set_accurate(on),
         "coil_reverse": lambda: operate.set_coil_reverse(on),
         "hand_follow": lambda: (monitor.call("hand_follow", on), "")[1],
         "hand_torque": lambda: operate.set_torque(on),
         "rec_start": operate.rec_start,
-        "rec_stop": operate.rec_stop,
+        "rec_stop": lambda: operate.rec_stop(colour=body.get("colour"), now=bool(body.get("now"))),
         "rec_save": lambda: operate.rec_save(body.get("labels") if isinstance(body.get("labels"), dict) else None),
         "rec_discard": operate.rec_discard,
     }

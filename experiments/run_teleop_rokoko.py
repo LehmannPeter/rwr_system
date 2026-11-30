@@ -37,6 +37,13 @@ class RokokoCoilDemo(Node):
         # Optional station correction for the center pose: {"yaw_deg": <rotation about the
         # vertical axis, positive = anticlockwise seen from above>}. Read at every move.
         self.declare_parameter("center_adjust_file", "~/.ros/teleop_center_adjust_{chirality}.json")
+        # Drop poses for /franka_teleop/<chirality>/move2drop_<colour> (world frame, metres): where the hand was,
+        # on average, when it opened over that colour's surface (arena pose a0 demos, s02-s20, measured pose),
+        # raised by drop_raise. Orientation: the center pose's (palm down, with the center yaw correction).
+        self.declare_parameter("drop_red_position", [0.669, 0.039, 0.301])
+        self.declare_parameter("drop_blue_position", [0.441, 0.236, 0.262])
+        self.declare_parameter("drop_yellow_position", [0.496, -0.180, 0.274])
+        self.declare_parameter("drop_raise", 0.04)   # m, added to z for clearance above the surface
         # Optional station correction for how the Rokoko coil frame is turned against the robot
         # base: {"yaw_deg": <rotation about the vertical axis, positive = anticlockwise seen from
         # above>}. 180 reverses sideways and forward/back together. Read at start and at every
@@ -137,6 +144,11 @@ class RokokoCoilDemo(Node):
             f"/franka_teleop/{self.chirality}/move2center",
             self.move2center_callback
         )
+        self.move2drop_services = [
+            self.create_service(Trigger, f"/franka_teleop/{self.chirality}/move2drop_{colour}",
+                                lambda req, res, c=colour: self.move2drop_callback(c, req, res))
+            for colour in ("red", "blue", "yellow")
+        ]
         self.set_start_pose_service = self.create_service(
             Trigger,
             f"/franka_teleop/{self.chirality}/set_start_pose_here",
@@ -185,11 +197,22 @@ class RokokoCoilDemo(Node):
 
     def move2center_callback(self, request, response):
         """Move smoothly to the fixed center pose (parameter center_position, palm down)."""
+        pos = [float(v) for v in self.get_parameter("center_position").value]
+        return self._move_palm_down(pos, response)
+
+    def move2drop_callback(self, colour, request, response):
+        """Move smoothly to the drop pose of one cube colour (parameter drop_<colour>_position + drop_raise),
+        with the center pose's orientation."""
+        pos = [float(v) for v in self.get_parameter(f"drop_{colour}_position").value]
+        pos[2] += float(self.get_parameter("drop_raise").value)
+        return self._move_palm_down(pos, response)
+
+    def _move_palm_down(self, pos, response):
+        """Smooth move to pos with the center orientation: palm down, turned by the center yaw correction."""
         if self._state != TeleopState.PAUSED or self.X_W_fEE is None:
             response.success = False
             response.message = "Only possible while teleop is paused and the robot pose is known"
             return response
-        pos = [float(v) for v in self.get_parameter("center_position").value]
         rot = complete_rotation_matrix(x=[1, 0, 0], z=[0, 0, -1])
         yaw_deg = 0.0
         adjust_file = os.path.expanduser(

@@ -225,7 +225,7 @@ def S():
     server.operate.dataset = "s21_test"
     server.bg.wake = lambda: None
     server.bg.suspend_now = lambda: None
-    server.station.register = lambda session, labels: ""
+    server.station.register = lambda session, labels, **kw: ""
     return server
 
 

@@ -35,8 +35,9 @@ def add_rows(*stems):
         have = {r["file"] for r in rows}
         rows += [dict.fromkeys(COLS, "") | {"session": SES, "file": s + ".h5", "colour": "red", "keep": "keep"}
                  for s in stems if s + ".h5" not in have]
+        cols = COLS + sorted({c for r in rows for c in r} - set(COLS))   # keep columns a newer rwr_il added (tail_s)
         with open(path, "w", newline="") as f:
-            w = csv.DictWriter(f, COLS, lineterminator="\n"); w.writeheader(); w.writerows(rows)
+            w = csv.DictWriter(f, cols, restval="", lineterminator="\n"); w.writeheader(); w.writerows(rows)
 
 
 def keep_in(path, stem):

@@ -134,16 +134,42 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      launch: APE then starts the arm teleop node on its own (`ape_arm_mover`, process
      `mover`), which publishes arm targets only during a move. APE stops it before it starts
      a station launch, which brings its own teleop node. Only the Franka controller is needed.
-   - *After stopping a recording*: Stay, Center or Custom. With Center or Custom,
-     the arm moves there by itself as soon as you press *Stop recording and pause* (the
-     fingers stay powered until it arrives). The choice is remembered
-     (`~/.ros/ape_ui_settings.json`).
+   - *Drop poses* (since 2026-11-30): *Red*, *Blue*, *Yellow* move the arm above where the
+     hand opened over that colour's surface, on average: measured hand position at the
+     release, arena pose a0 demos of s02–s20 (red 589, blue 374, yellow 352 releases), raised
+     by 4 cm (teleop node parameters `drop_<colour>_position` and `drop_raise`; `DROP_POS` in
+     `server.py` must match). Orientation is the center pose's (palm down, with its yaw
+     correction), not the operators' mean: at the blue and yellow positions operators had the
+     hand turned 20–55 degrees from palm down, so the move turns the hand there. Watch the
+     first move to each pose. Like *Move to center*, they also work without the station launch.
+   - *After stopping a recording*: Stay, Center, Custom, Red, Blue, Yellow or *Label colour*
+     (the drop pose of the demo's *Cube colour* label; with no label or `mixed` the arm stays,
+     and the page says so). With anything but Stay the arm moves there by itself as soon as
+     the recording has stopped (the fingers stay powered until it arrives). The choice is
+     remembered (`~/.ros/ape_ui_settings.json`).
+   - *Keep recording after Stop* (since 2026-11-30, off by default): with it on, *Stop
+     recording and pause* starts a 2.0 s countdown (`stop_tail_s` in the settings file,
+     0.5–10 s); teleop and the recording go on and stop by themselves, then the after-stop
+     move starts. Keep moving naturally during it: the tail is the continuation of the last
+     moves before the press, so those moves get real future action targets, and the recording
+     does not end on the slow-down before a stop. A second press (*Stop now*) stops at once.
+     The demo's `.meta.json` gets `stop` (`stop_pressed_at_s`, `tail_s` = how long the logger
+     ran after the press) and `manifest.csv` gets `tail_s` (rwr_il `scan --tail-s`). Datasets
+     keep the tail: a training window is 1 observation frame + 20 target frames (2 s), so an
+     episode's last 2 s are never sampled as observations and serve as targets only; the
+     2.0 s default is exactly that (a longer `stop_tail_s` makes the first part of the tail
+     observations too). Keep moving during the tail: idle trimming removes motionless
+     frames at the end of an episode, so a still tail is lost as targets. `rwr_data.py build
+     --cut-tail` and `build_fast_cycles.py --cut-tail` drop it instead. Needs rwr_il with the
+     `tail_s` column (branch `manifest-columns`) on this PC and on the Training machine: with
+     an older rwr_il the demo is still registered, and the page says that its tail length is
+     not in `manifest.csv` (it stays in the `.meta.json`).
    - After reaching the position, each move spends up to 4 s settling: the arm on its own
      stops several degrees short in rotation (soft orientation control against joint
      friction, measured at about 7 degrees on 2026-11-19), so the teleop node nudges the
      command until the hand is within 1 degree of the target (node parameters
      `move_settle_*`; `move_settle_time: 0` switches it off).
-   - Both moves only work while paused. The arm travels smoothly at about 10 cm/s and
+   - All these moves only work while paused. The arm travels smoothly at about 10 cm/s and
      turns at about 30 degrees per second; *Stop move* halts it. Keep clear.
    - *Start teleop* needs the Franka controller running and the robot Ready.
 

@@ -209,10 +209,14 @@ class Station:
             os.replace(tmp, path)
         return old
 
-    def register(self, session, labels):
+    def register(self, session, labels, tail_s=0.0, tail_file=None):
         """Add the session's new recordings to manifest.csv with the labels chosen in the page.
+        tail_s: seconds recorded after the Stop press in tail_file (column tail_s; kept in datasets unless build --cut-tail).
         Returns an error text, or "" when it worked."""
         cmd = [sys.executable, str(self.tool), "--data", str(self.data), "scan", "--session", safe(session)]
+        tail = []
+        if tail_s and tail_file:
+            tail = [f"--tail-s={float(tail_s):.2f}", "--tail-file=" + safe(Path(tail_file).stem) + ".h5"]
         for flag, key in (("--colour", "colour"), ("--arena", "arena"), ("--cell", "cell"), ("--orientation", "orientation"), ("--lighting", "lighting")):
             value = str(labels.get(key) or "").strip()[:40]
             if value:
@@ -221,7 +225,13 @@ class Station:
         if description:
             cmd.append("--description=" + description)   # "=" form: the text may start with a dash
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            res = subprocess.run(cmd + tail, capture_output=True, text=True, timeout=60)
+            if tail and res.returncode != 0 and "--tail-s" in res.stderr:
+                # rwr_il without the tail_s column: register the demo anyway, and say that its tail is not cut
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                if res.returncode == 0:
+                    return (f"manifest.csv has no tail_s column (rwr_il is older than this APE): the {float(tail_s):.1f} s "
+                            "recorded after Stop are only noted in the demo's .meta.json. Update rwr_il.")
         except Exception as exc:
             return f"manifest.csv was not updated: {exc}"
         return "" if res.returncode == 0 else "manifest.csv was not updated: " + (res.stderr.strip() or res.stdout.strip())[-300:]

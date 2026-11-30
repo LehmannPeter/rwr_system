@@ -318,8 +318,12 @@ input[type=range] { width: 100%; }
           <div class="row" style="flex:none"><button id="op-setinit">Set</button><button id="op-init">Move to custom</button></div></div>
         <div class="toggle"><div><div class="t">Center pose</div><div class="d" id="op-center-d">45 cm forward, centred, 40 cm up, palm down.</div></div>
           <button id="op-center">Move to center</button></div>
+        <div class="toggle"><div><div class="t">Drop poses</div><div class="d" id="op-drop-d">Above where the hand usually opens over each surface, 4 cm higher, palm down like the center pose. Only while paused.</div></div>
+          <div class="row" style="flex:none" id="op-drops"><button data-c="red">Red</button><button data-c="blue">Blue</button><button data-c="yellow">Yellow</button></div></div>
         <div class="toggle"><div><div class="t">After stopping a recording</div><div class="d" id="op-after-d">Where the arm goes when you press Stop recording and pause. It then moves by itself: keep clear.</div></div>
-          <div class="seg" id="tg-after"><button data-a="off">Stay</button><button data-a="center">Center</button><button data-a="start">Custom</button></div></div>
+          <div class="seg" id="tg-after" style="flex-wrap:wrap; justify-content:flex-end"><button data-a="off">Stay</button><button data-a="center">Center</button><button data-a="start">Custom</button><button data-a="drop_red" title="Red drop pose">Red</button><button data-a="drop_blue" title="Blue drop pose">Blue</button><button data-a="drop_yellow" title="Yellow drop pose">Yellow</button><button data-a="drop_label" title="The drop pose of the demo's Cube colour label (Demo labels above)">Label colour</button></div></div>
+        <div class="toggle"><div><div class="t">Keep recording after Stop</div><div class="d" id="op-tail-d">On: after Stop, teleop and the recording go on for a few seconds. Keep moving naturally: that tail is the continuation of your last moves (their future targets in training); still end frames are trimmed away.</div></div>
+          <div class="seg" id="tg-tail"><button data-v="0">Off</button><button data-v="1">On</button></div></div>
       </div>
       </div>
     </div>
@@ -653,7 +657,7 @@ $('op-main').onclick = () => {
   if (!OP) return;
   if (OP.policyMode) return polGo();
   if (OP.moving) return ctl('move_stop');
-  if (OP.rec === 'recording') return ctl('rec_stop');
+  if (OP.rec === 'recording') return ctl('rec_stop', {colour: $('lb-colour').value});
   if (OP.active) return SV.rec_start && OP.rec === 'idle' && !OP.mustPause ? ctl('rec_start') : ctl('teleop_pause');
   ctl('teleop_start');
 };
@@ -675,9 +679,13 @@ $('op-discard').onclick = () => { if (confirm('Discard this demo? It cannot be r
 const moveAsk = (what, d) => confirm(`Move the arm to the ${what} now? It is ${d != null ? Math.round(d * 100) + ' cm away (about ' + Math.max(1, Math.round(d / 0.10)) + ' s)' : 'an unknown distance away'}. The arm moves by itself, slowly. Keep clear and keep a hand on the stop button.`);
 $('op-init').onclick = () => { if (moveAsk('saved custom pose', OP && OP.start_pose && OP.start_pose.distance)) ctl('move2init'); };
 for (const b of $('tg-after').querySelectorAll('button')) b.onclick = () => ctl('after_stop', {value: b.dataset.a});
+for (const b of $('op-drops').querySelectorAll('button')) b.onclick = () => {
+  const d = OP && OP.drops && OP.drops[b.dataset.c];
+  if (moveAsk(b.dataset.c + ' drop pose', d && d.distance)) ctl('move2drop', {colour: b.dataset.c});
+};
 $('op-center').onclick = () => { if (OP && OP.moving) return ctl('move_stop'); if (moveAsk('center pose', OP && OP.center && OP.center.distance)) ctl('move2center'); };
 $('op-setinit').onclick = () => { if (confirm((OP && OP.start_pose && OP.start_pose.saved ? 'Replace the saved custom pose' : 'Save the custom pose') + ' with the pose the arm is in right now?')) ctl('set_start'); };
-for (const [id, action] of [['tg-accurate', 'accurate'], ['tg-coil', 'coil_reverse'], ['tg-follow', 'hand_follow'], ['tg-torque', 'hand_torque']])
+for (const [id, action] of [['tg-accurate', 'accurate'], ['tg-coil', 'coil_reverse'], ['tg-follow', 'hand_follow'], ['tg-torque', 'hand_torque'], ['tg-tail', 'stop_tail']])
   for (const b of $(id).querySelectorAll('button')) b.onclick = () => ctl(action, {on: b.dataset.v === '1'});
 function seg(id, value, enabled) {
   for (const b of $(id).querySelectorAll('button')) { b.classList.toggle('on', (b.dataset.v === '1') === !!value); b.disabled = !enabled; }
@@ -836,8 +844,9 @@ function renderOperate(s) {
   if (o.policyMode) { const v = polView(inf, r); state = v.state; cls = v.cls; sub = v.sub + ' Launch, checks and log: section 4.'; pillT = v.pill; pillC = v.pillC; label = v.go; btnCls = v.goCls; mainOn = v.goOn; }
   else if (!available) { state = 'Start a launch below first'; cls = 'idle'; pillT = 'Not available'; label = 'Start teleop'; mainOn = false; }
   else if (o.moving) { state = 'Moving to the ' + o.moving + '…'; cls = 'warn'; pillT = 'Arm moving'; pillC = 'warn busy'; label = 'Stop move'; btnCls = 'rec big-btn'; sub = 'About ' + Math.ceil(o.move_left) + ' s left. The arm moves by itself: keep clear.'; }
-  else if (o.rec === 'recording') { state = 'Recording'; cls = 'rec'; pillT = 'Recording'; pillC = 'bad busy'; label = 'Stop recording and pause'; btnCls = 'rec big-btn'; }
-  else if (o.rec === 'review') { state = 'Demo stopped: save or discard'; cls = 'warn'; pillT = 'Waiting for save / discard'; pillC = 'warn'; label = 'Start teleop'; mainOn = false; sub = 'Length ' + mmss(o.rec_elapsed) + '. Teleop is paused.'; }
+  else if (o.rec === 'recording' && o.stopping_in != null) { state = `Stopping in ${o.stopping_in.toFixed(1)} s`; cls = 'rec'; pillT = 'Recording the tail'; pillC = 'bad busy'; label = 'Stop now'; btnCls = 'rec big-btn'; sub = 'Keep moving naturally: this tail is the continuation of your last moves, used as their targets in training. Do not hold still: still end frames are trimmed away.'; }
+  else if (o.rec === 'recording') { state = 'Recording'; cls = 'rec'; pillT = 'Recording'; pillC = 'bad busy'; label = 'Stop recording and pause'; btnCls = 'rec big-btn'; if (o.stop_tail) sub = `Keep recording after Stop is on: the recording ends ${o.tail_len} s after you press Stop.`; }
+  else if (o.rec === 'review') { state = 'Demo stopped: save or discard'; cls = 'warn'; pillT = 'Waiting for save / discard'; pillC = 'warn'; label = 'Start teleop'; mainOn = false; sub = 'Length ' + mmss(o.rec_elapsed) + (o.tail_s ? ` (the last ${o.tail_s.toFixed(1)} s were recorded after your Stop press)` : '') + '. Teleop is paused.'; }
   else if (o.rec === 'saving') { state = 'Saving the demo…'; cls = 'warn'; pillT = 'Saving'; pillC = 'warn busy'; label = 'Start teleop'; mainOn = false; sub = 'Converting the recording. This can take a minute; wait before the next demo.'; }
   else if (o.active) {
     state = o.teleop_running ? 'Teleop running' : handOnly ? 'Hand teleop running' : 'Hand tracking on (arm not following)'; cls = 'ok'; pillT = handOnly ? 'Hand teleop running' : 'Teleop running'; pillC = 'ok';
@@ -864,9 +873,9 @@ function renderOperate(s) {
   $('op-review').style.display = o.rec === 'review' ? 'flex' : 'none';
   $('op-msg').innerHTML = o.message ? `<div class="note warn">${esc(o.message)}</div>` : '';
   // without a launch only Move to center stays usable (the server's arm mover); the other switches need the launch
-  const moverRow = $('op-center').closest('.toggle'), keepCenter = (s.features || []).includes('mover');
+  const moverRows = [$('op-center').closest('.toggle'), $('op-drops').closest('.toggle')], keepCenter = (s.features || []).includes('mover');
   $('op-toggles').classList.remove('dim');
-  for (const t of $('op-toggles').children) t.classList.toggle('dim', !available && !(keepCenter && t === moverRow));
+  for (const t of $('op-toggles').children) t.classList.toggle('dim', !available && !(keepCenter && moverRows.includes(t)));
   seg('tg-accurate', o.accurate, !!SV.accurate && !o.teleop_running);
   seg('tg-coil', !!o.coil_yaw_deg, !o.teleop_running && o.rec === 'idle');
   $('op-coil-d').textContent = (o.coil_yaw_deg && Math.abs(o.coil_yaw_deg) !== 180 ? `Glove directions are turned by ${o.coil_yaw_deg}° (set in the station file). ` : '') + 'Turn on if the arm moves opposite to your hand. Sideways and forward/back reverse together; up/down stays. Change only while paused.';
@@ -885,7 +894,19 @@ function renderOperate(s) {
     : tooFar(sp.distance) ? `Saved custom pose is ${cm(sp.distance)} away: beyond the ${cm(o.max_move)} limit. Bring the arm closer first.`
     : `Saved custom pose is ${cm(sp.distance)} away. Moves only while paused.`;
   for (const b of $('tg-after').querySelectorAll('button')) { b.classList.toggle('on', b.dataset.a === (o.after_stop || 'off')); b.disabled = b.dataset.a === 'start' && !sp.saved; }
-  $('op-after-d').textContent = o.after_stop === 'center' ? 'After Stop recording and pause, the arm moves to the center pose by itself. Keep clear.' : o.after_stop === 'start' ? 'After Stop recording and pause, the arm moves to your saved custom pose by itself. Keep clear.' : 'The arm stays where it is after Stop recording and pause.';
+  const as = o.after_stop || 'off', lbc = $('lb-colour').value;
+  $('op-after-d').textContent = as === 'center' ? 'After Stop recording and pause, the arm moves to the center pose by itself. Keep clear.'
+    : as === 'start' ? 'After Stop recording and pause, the arm moves to your saved custom pose by itself. Keep clear.'
+    : as.startsWith('drop_') && as !== 'drop_label' ? `After Stop recording and pause, the arm moves to the ${as.slice(5)} drop pose by itself. Keep clear.`
+    : as === 'drop_label' ? (['red', 'blue', 'yellow'].includes(lbc) ? `After Stop recording and pause, the arm moves to the drop pose of the Cube colour label, now ${lbc}, by itself. Keep clear.` : `Drop pose of the Cube colour label: the label is ${lbc || 'not set'}, so the arm stays where it is.`)
+    : 'The arm stays where it is after Stop recording and pause.';
+  for (const b of $('op-drops').querySelectorAll('button')) {
+    const d = (o.drops || {})[b.dataset.c] || {};
+    b.disabled = busy || !(SV['move2drop_' + b.dataset.c] || haveMover) || !canMove || d.distance == null || tooFar(d.distance);
+    b.title = d.position ? `x ${d.position[0]}, y ${d.position[1]}, z ${d.position[2]} m` + (d.distance == null ? '' : ` · ${cm(d.distance)} away`) : '';
+  }
+  seg('tg-tail', o.stop_tail, o.stopping_in == null);
+  $('op-tail-d').textContent = `${o.stop_tail ? 'On' : 'Off'}: ${o.stop_tail ? `after Stop, teleop and the recording go on for ${o.tail_len} s` : 'the recording stops at the press'}. With it on, keep moving naturally after Stop: that tail is the continuation of your last moves, used as their targets in training (do not hold still: still end frames are trimmed away). A second press stops at once.`;
   $('op-center-d').textContent = '45 cm forward, centred, 40 cm up, palm down' + (ce.yaw_deg ? `, turned ${ce.yaw_deg > 0 ? '+' : ''}${ce.yaw_deg}° (positive = anticlockwise from above).` : '.') + (ce.distance == null ? '' : tooFar(ce.distance) ? ` It is ${cm(ce.distance)} away: beyond the ${cm(o.max_move)} limit.` : ` It is ${cm(ce.distance)} away. Moves only while paused.`);
   let d = '';
   if (haveLog && o.dataset) d = `Dataset <b>${esc(o.dataset)}</b> · ${o.demo_count} demo${o.demo_count === 1 ? '' : 's'} saved` + (o.last_files.length ? ` · last: ${esc(o.last_files[o.last_files.length - 1].name)} (${o.last_files[o.last_files.length - 1].gb} GB)` : '');
