@@ -2,7 +2,7 @@
 
 Written only by the Claude Code session on the Robot PC. Replace the placeholders the first time; afterwards keep every section current. Rules: `handoff/README.md`.
 
-Last updated: 2026-11-28
+Last updated: 2026-12-01
 
 ## Setup
 
