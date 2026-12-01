@@ -83,9 +83,12 @@ HAND_SETTLE_S = 1.0  # "Start teleop + recording": time for the fingers to reach
 CENTER_POS = (0.45, 0.0, 0.40)  # must match the teleop node's center_position parameter
 # Drop poses: mean measured hand position at the release over each colour's surface (arena pose a0, s02-s20),
 # 4 cm higher, with the center pose's orientation. Must match the teleop node's drop_<colour>_position + drop_raise.
-DROP_RAISE_M = 0.04
+DROP_RAISE_M = 0.0   # 4 cm until 2026-12-01; now the mean release height itself
 DROP_POS = {c: (x, y, z + DROP_RAISE_M) for c, (x, y, z) in
             {"red": (0.669, 0.039, 0.301), "blue": (0.441, 0.236, 0.262), "yellow": (0.496, -0.180, 0.274)}.items()}
+# Mean heading of the hand at those releases (deg about the vertical axis from world x, + = anticlockwise from above);
+# the hand stays horizontal (palm down). Must match the teleop node's drop_<colour>_yaw_deg.
+DROP_YAW_DEG = {"red": 5.4, "blue": 53.1, "yellow": -16.9}
 AFTER_STOP = ("off", "center", "start", "drop_red", "drop_blue", "drop_yellow", "drop_label")
 # "Keep recording after Stop": the logger stops this long after the press. 2.0 s = one action chunk (rwr_il T_target 20 at 10 Hz):
 # an episode's last 20 frames are never training observations, so the tail is only the targets of the last moves before
@@ -1306,10 +1309,18 @@ class Operate:
         return self._move("move2center", "center pose", CENTER_POS, self.center_pose()[3:])
 
     def move2drop(self, colour):
-        """Smooth move to the drop pose of one cube colour, palm down like the center pose."""
+        """Smooth move to the drop pose of one cube colour: hand horizontal, turned to the mean release heading."""
         if colour not in DROP_POS:
             raise ControlError("Choose red, blue or yellow.")
-        return self._move(f"move2drop_{colour}", f"{colour} drop pose", DROP_POS[colour], self.center_pose()[3:])
+        return self._move(f"move2drop_{colour}", f"{colour} drop pose", DROP_POS[colour], self.drop_quat(colour))
+
+    @staticmethod
+    def drop_quat(colour):
+        """[qx, qy, qz, qw] of a drop pose, as the teleop node builds it: palm down, then DROP_YAW_DEG about the vertical."""
+        from scipy.spatial.transform import Rotation
+
+        goal = Rotation.from_euler("z", DROP_YAW_DEG[colour], degrees=True) * Rotation.from_euler("x", 180, degrees=True)
+        return [float(v) for v in goal.as_quat()]
 
     @staticmethod
     def center_yaw():
@@ -1610,7 +1621,7 @@ class Operate:
             "after_stop": self.after_stop,
             "start_pose": self.start_pose(),
             "center": {"position": list(CENTER_POS), "distance": self._distance(CENTER_POS), "yaw_deg": self.center_yaw()},
-            "drops": {c: {"position": [round(v, 3) for v in pos], "distance": self._distance(pos)} for c, pos in DROP_POS.items()},
+            "drops": {c: {"position": [round(v, 3) for v in pos], "yaw_deg": DROP_YAW_DEG[c], "distance": self._distance(pos)} for c, pos in DROP_POS.items()},
             "max_move": MAX_MOVE_M,
             "near_limit": [{"joint": j, "margin": round(m, 1)} for j, m in self.joints_near_limit(12.0)],
             "moving": monitor.move_what if monitor and monitor.moving else "",
