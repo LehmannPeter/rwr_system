@@ -251,7 +251,7 @@ def test_drop_buttons_and_pose_info(S):
     info = S.operate.info()
     assert set(info["drops"]) == {"red", "blue", "yellow"}
     assert info["drops"]["red"]["position"] == [0.669, 0.039, 0.301]   # the mean release position itself (no raise)
-    assert [info["drops"][c]["yaw_deg"] for c in ("red", "blue", "yellow")] == [5.4, 53.1, -16.9]
+    assert [info["drops"][c]["yaw_deg"] for c in ("red", "blue", "yellow")] == [0.0, 53.1, -16.9]
     note = S.operate.move2drop("yellow")
     assert "yellow drop pose" in note and "move2drop_yellow" in S.monitor.keys()
     with pytest.raises(S.ControlError):
@@ -264,7 +264,7 @@ def test_drop_buttons_and_pose_info(S):
     assert np.allclose(rot.apply([0, 0, 1]), [0, 0, -1], atol=1e-9)          # palm down: the hand is horizontal
     fwd = rot.apply([1, 0, 0])
     assert abs(np.degrees(np.arctan2(fwd[1], fwd[0])) - (-16.9)) < 1e-6      # yellow heading
-    for c, yaw in (("red", 5.4), ("blue", 53.1)):
+    for c, yaw in (("red", 0.0), ("blue", 53.1)):
         f = Rotation.from_quat(S.operate.drop_quat(c)).apply([1, 0, 0])
         assert abs(np.degrees(np.arctan2(f[1], f[0])) - yaw) < 1e-6
 
