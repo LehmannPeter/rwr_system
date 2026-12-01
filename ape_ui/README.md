@@ -134,14 +134,18 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      launch: APE then starts the arm teleop node on its own (`ape_arm_mover`, process
      `mover`), which publishes arm targets only during a move. APE stops it before it starts
      a station launch, which brings its own teleop node. Only the Franka controller is needed.
-   - *Drop poses* (since 2026-11-30): *Red*, *Blue*, *Yellow* move the arm above where the
-     hand opened over that colour's surface, on average: measured hand position at the
-     release, arena pose a0 demos of s02–s20 (red 589, blue 374, yellow 352 releases), raised
-     by 4 cm (teleop node parameters `drop_<colour>_position` and `drop_raise`; `DROP_POS` in
-     `server.py` must match). Orientation is the center pose's (palm down, with its yaw
-     correction), not the operators' mean: at the blue and yellow positions operators had the
-     hand turned 20–55 degrees from palm down, so the move turns the hand there. Watch the
-     first move to each pose. Like *Move to center*, they also work without the station launch.
+   - *Drop poses* (since 2026-11-30; height and heading changed 2026-12-01): *Red*, *Blue*, *Yellow*
+     move the arm to where the hand opened over that colour's surface, on average: measured hand
+     position at the release, arena pose a0 demos of s02–s20 (red 589, blue 374, yellow 352
+     releases), at that height (no raise: it was 4 cm higher until 2026-12-01). The hand is
+     horizontal (palm down) and turned about the vertical axis to the operators' mean heading at
+     the release: red +5.4°, blue +53.1°, yellow −16.9° from the world x axis (circular mean of
+     the hand's forward axis on the floor; spread sd 9°, 16°, 13°). The operators' tilt at the
+     release (median 10°, 14°, 39°) is left out on purpose, and the center pose's yaw correction
+     does not apply. Teleop node parameters `drop_<colour>_position`, `drop_<colour>_yaw_deg` and
+     `drop_raise` (0); `DROP_POS` and `DROP_YAW_DEG` in `server.py` must match. Watch the first
+     move to each pose: the hand now ends at the release height, close above the surface. Like
+     *Move to center*, they also work without the station launch.
    - *After stopping a recording*: Stay, Center, Custom, Red, Blue, Yellow or *Label colour*
      (the drop pose of the demo's *Cube colour* label; with no label or `mixed` the arm stays,
      and the page says so). With anything but Stay the arm moves there by itself as soon as

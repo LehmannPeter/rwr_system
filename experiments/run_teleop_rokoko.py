@@ -38,12 +38,20 @@ class RokokoCoilDemo(Node):
         # vertical axis, positive = anticlockwise seen from above>}. Read at every move.
         self.declare_parameter("center_adjust_file", "~/.ros/teleop_center_adjust_{chirality}.json")
         # Drop poses for /franka_teleop/<chirality>/move2drop_<colour> (world frame, metres): where the hand was,
-        # on average, when it opened over that colour's surface (arena pose a0 demos, s02-s20, measured pose),
-        # raised by drop_raise. Orientation: the center pose's (palm down, with the center yaw correction).
+        # on average, when it opened over that colour's surface (arena pose a0 demos, s02-s20, measured pose,
+        # 589 / 374 / 352 releases), at that height (drop_raise 0 since 2026-12-01; it was 4 cm). Orientation: the
+        # hand horizontal (palm down, like the center pose), turned about the vertical axis by the mean heading of
+        # the hand at those releases (drop_<colour>_yaw_deg: the circular mean of the hand's forward axis projected
+        # on the floor, from world x, positive = anticlockwise seen from above; spread sd 9 / 16 / 13 deg). The
+        # operators' tilt at the release (median 10 / 14 / 39 deg) is left out on purpose. The center yaw
+        # correction does not apply: these are measured headings.
         self.declare_parameter("drop_red_position", [0.669, 0.039, 0.301])
         self.declare_parameter("drop_blue_position", [0.441, 0.236, 0.262])
         self.declare_parameter("drop_yellow_position", [0.496, -0.180, 0.274])
-        self.declare_parameter("drop_raise", 0.04)   # m, added to z for clearance above the surface
+        self.declare_parameter("drop_red_yaw_deg", 5.4)
+        self.declare_parameter("drop_blue_yaw_deg", 53.1)
+        self.declare_parameter("drop_yellow_yaw_deg", -16.9)
+        self.declare_parameter("drop_raise", 0.0)    # m, added to z (0: the mean release height itself)
         # Optional station correction for how the Rokoko coil frame is turned against the robot
         # base: {"yaw_deg": <rotation about the vertical axis, positive = anticlockwise seen from
         # above>}. 180 reverses sideways and forward/back together. Read at start and at every
@@ -202,18 +210,29 @@ class RokokoCoilDemo(Node):
 
     def move2drop_callback(self, colour, request, response):
         """Move smoothly to the drop pose of one cube colour (parameter drop_<colour>_position + drop_raise),
-        with the center pose's orientation."""
+        hand horizontal (palm down), turned by drop_<colour>_yaw_deg about the vertical axis."""
         pos = [float(v) for v in self.get_parameter(f"drop_{colour}_position").value]
         pos[2] += float(self.get_parameter("drop_raise").value)
-        return self._move_palm_down(pos, response)
+        return self._move_palm_down(pos, response, yaw_deg=float(self.get_parameter(f"drop_{colour}_yaw_deg").value))
 
-    def _move_palm_down(self, pos, response):
-        """Smooth move to pos with the center orientation: palm down, turned by the center yaw correction."""
+    def _move_palm_down(self, pos, response, yaw_deg=None):
+        """Smooth move to pos with the hand palm down, turned about the vertical axis by yaw_deg; without yaw_deg by
+        the center yaw correction (center pose)."""
         if self._state != TeleopState.PAUSED or self.X_W_fEE is None:
             response.success = False
             response.message = "Only possible while teleop is paused and the robot pose is known"
             return response
         rot = complete_rotation_matrix(x=[1, 0, 0], z=[0, 0, -1])
+        if yaw_deg is not None:
+            if not np.isfinite(yaw_deg):
+                response.success = False
+                response.message = "The drop pose's yaw is not a number"
+                return response
+            rot = Rotation.from_euler("z", yaw_deg, degrees=True).as_matrix() @ rot
+            duration = self.start_smooth_move(rigid_transform(pos, Rotation.from_matrix(rot).as_quat()))
+            response.success = True
+            response.message = f"{duration:.1f}"
+            return response
         yaw_deg = 0.0
         adjust_file = os.path.expanduser(
             str(self.get_parameter("center_adjust_file").value).replace("{chirality}", str(self.chirality))
