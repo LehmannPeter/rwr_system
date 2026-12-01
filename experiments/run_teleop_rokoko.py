@@ -44,11 +44,11 @@ class RokokoCoilDemo(Node):
         # the hand at those releases (drop_<colour>_yaw_deg: the circular mean of the hand's forward axis projected
         # on the floor, from world x, positive = anticlockwise seen from above; spread sd 9 / 16 / 13 deg). The
         # operators' tilt at the release (median 10 / 14 / 39 deg) is left out on purpose. The center yaw
-        # correction does not apply: these are measured headings.
+        # correction does not apply: these are measured headings (red set to 0 by the user; measured +5.4).
         self.declare_parameter("drop_red_position", [0.669, 0.039, 0.301])
         self.declare_parameter("drop_blue_position", [0.441, 0.236, 0.262])
         self.declare_parameter("drop_yellow_position", [0.496, -0.180, 0.274])
-        self.declare_parameter("drop_red_yaw_deg", 5.4)
+        self.declare_parameter("drop_red_yaw_deg", 0.0)   # measured +5.4; set to 0 (user, 2026-12-01)
         self.declare_parameter("drop_blue_yaw_deg", 53.1)
         self.declare_parameter("drop_yellow_yaw_deg", -16.9)
         self.declare_parameter("drop_raise", 0.0)    # m, added to z (0: the mean release height itself)
