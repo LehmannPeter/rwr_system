@@ -2657,13 +2657,17 @@ async def franka_standard():
 
 def cue_state():
     """What the page's sound cues follow, 10 times per second (with the live data):
-    teleop      the glove drives the arm or the hand (teleop or hand-only teleop, also a recovery take-over); never while a
-                policy drives or during a smooth move to a pose
+    teleop      "you can move now": arm teleop is active (the arm follows the glove; after the finger settle of
+                Start teleop + recording or of a take-over, not at the press); in a hand-only launch (no arm teleop node)
+                the hand following the glove. Never while a policy drives or during a smooth move to a pose
     rec         the recording state (recording -> anything else: the logger has stopped)
     tail        Stop was pressed and the tail is being recorded
     restart_in  seconds until the policy restarts (recovery mode), only once that time is fixed (after the save)"""
     try:
-        tele = bool(monitor and (monitor.teleop_running or monitor.hand_following))
+        if monitor and not monitor.ready("resume"):   # no arm teleop node: hand-only teleop, the hand is what follows
+            tele = bool(monitor.hand_following)
+        else:                                         # the fingers follow first (settle); only the arm counts
+            tele = bool(monitor and monitor.teleop_running)
         if inference.running:   # the policy's commands look like teleop: only a take-over counts
             tele = tele and recovery.active and recovery.phase == "operator"
         restart_in, key = None, None

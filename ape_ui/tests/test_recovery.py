@@ -67,6 +67,7 @@ def fake_monitor(S):
             self.calls, self.fail, self.unready = [], set(), set()   # fail: the service answers "no"; unready: it is not up
             self.save_delay = 0.0                                     # how long the logger's save takes
             self.teleop_cmd = False                                   # the teleop node sends arm targets (resumed)
+            self.hand_on = False                                      # the retargeter sends hand targets (hand follows)
             self.policy = FakePolicy()
             self.arm_pos = [0.45, 0.0, 0.40]
 
@@ -83,6 +84,8 @@ def fake_monitor(S):
 
         def call(self, key, data=None, timeout=5.0):
             self.calls.append((key, data, time.time()))
+            if key == "hand_follow" and key not in self.fail:
+                self.hand_on = bool(data)
             if key == "resume" and key not in self.fail:
                 self.teleop_cmd = True
             elif key == "pause":
@@ -101,6 +104,10 @@ def fake_monitor(S):
             elif text == "start":
                 self.policy.on = True
                 S.inference.policy_on = True
+
+        @property
+        def hand_following(self):
+            return self.hand_on
 
         @property
         def commands_flowing(self):
@@ -126,7 +133,7 @@ def R(S, monkeypatch):
     monkeypatch.setattr(S.inference, "node_ready", lambda: True)
     m = S.monitor
     m.calls.clear(); m.fail.clear(); m.unready.clear()
-    m.save_delay, m.teleop_cmd = 0.0, False
+    m.save_delay, m.teleop_cmd, m.hand_on = 0.0, False, False
     m.policy = FakePolicy()
     m.stamps["glove"] = [time.time()]
     monkeypatch.setattr(m, "stamps", {**m.stamps, "glove": [time.time() + 3600]})   # always fresh
@@ -460,6 +467,80 @@ def test_cue_state_without_a_policy(S, monkeypatch):
     S.monitor.move_until = time.time() + 5                          # a smooth move to a pose is not teleop
     assert S.cue_state()["teleop"] is False
     S.monitor.move_until, S.monitor.teleop_cmd = 0.0, False
+
+
+def _sample_cues(S, run, seconds):
+    """Run run() while sampling cue_state()["teleop"] every 20 ms: [(time, teleop)]."""
+    import threading
+    samples, done = [], threading.Event()
+
+    def sampler():
+        while not done.is_set():
+            samples.append((time.time(), S.cue_state()["teleop"]))
+            time.sleep(0.02)
+    th = threading.Thread(target=sampler, daemon=True); th.start()
+    try:
+        run()
+        time.sleep(seconds)
+    finally:
+        done.set(); th.join()
+    return samples
+
+
+def test_rising_cue_comes_after_the_finger_settle_of_a_recording(S, monkeypatch):
+    """Start teleop + recording: the fingers follow first (settle), the arm after; "you can move now" = the arm."""
+    monkeypatch.setattr(type(S.inference), "running", property(lambda self: False))
+    monkeypatch.setattr(S, "HAND_SETTLE_S", 0.4)
+    m = S.monitor
+    m.calls.clear(); m.fail.clear(); m.unready.clear()
+    m.policy, m.teleop_cmd, m.hand_on = FakePolicy(), False, False
+    S.operate.reset(dataset=SES)
+    S.operate.stop_tail = False
+    samples = _sample_cues(S, lambda: S.operate.teleop_start(record=True), 0.2)
+    t = {c[0]: c[2] for c in m.calls}
+    assert t["resume"] - t["hand_follow"] >= 0.39                       # the settle happened
+    during_settle = [v for ts, v in samples if t["hand_follow"] + 0.05 < ts < t["resume"] - 0.02]
+    assert during_settle and not any(during_settle)                      # fingers already follow: still silent
+    assert any(v for ts, v in samples if ts > t["resume"])               # the arm follows: rising cue
+    S.operate.rec_stop(); S.operate.rec_discard(); S.operate.teleop_pause()
+    assert S.cue_state()["teleop"] is False
+
+
+def test_rising_cue_comes_after_the_finger_settle_of_a_take_over(S, R):
+    R.set_settle(0.3)
+    try:
+        R.watch()
+        samples = _sample_cues(S, R.take_over, 0.2)
+        t = {c[0]: c[2] for c in S.monitor.calls}
+        during_settle = [v for ts, v in samples if t["hand_follow"] + 0.05 < ts < t["resume"] - 0.02]
+        assert during_settle and not any(during_settle)
+        assert any(v for ts, v in samples if ts > t["resume"])
+    finally:
+        R.set_settle(0)
+        S.operate.rec_stop(now=True); S.operate.rec_discard()
+
+
+def test_hand_only_launch_cues_on_the_hand(S, monkeypatch):
+    monkeypatch.setattr(type(S.inference), "running", property(lambda self: False))
+    m = S.monitor
+    m.unready = {"resume"}                                                # no arm teleop node
+    m.policy, m.teleop_cmd, m.hand_on = FakePolicy(), False, False
+    assert S.cue_state()["teleop"] is False
+    m.hand_on = True
+    assert S.cue_state()["teleop"] is True
+    m.unready, m.hand_on = set(), False
+
+
+def test_start_buttons_tick_first():
+    """The page plays the soft tick when a start is pressed (hold still), before it asks the server."""
+    import re
+    html = (HERE.parent / "static" / "index.html").read_text()
+    for call in ("ctl('teleop_start');", "ctl('teleop_start_rec');", "rcPost('takeover'"):
+        at = html.index(call)
+        before = html[html.rindex("\n", 0, html.rindex("\n", 0, at)):at]
+        assert "play('tick')" in before, call
+    presses = [l for l in html.splitlines() if "onclick" in l and "snd-toggle" not in l]   # the toggle plays it as a sound check
+    assert not [l for l in presses if "play('rise')" in l]               # the rising beep never comes from a press
 
 
 def test_no_key_takes_over():

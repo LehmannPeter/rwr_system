@@ -215,7 +215,7 @@ input[type=range] { width: 100%; }
   <h1>APE UI · Cube Sorting</h1>
   <span class="pill" id="hdr-robot">Robot: no data</span>
   <span class="pill" id="hdr-disk" title="Free disk space for recordings: orange under 50 GB, red under 20 GB.">Disk: …</span>
-  <button id="snd-toggle" class="snd" title="Sound cues for the operator, who watches the robot: rising beep = teleop starts, falling beep = teleop ends, short beep = tail starts, double beep = recording stopped, warning tone = the policy restarts in 1 s. Browsers only play sound after a click on the page.">🔊 Sound on</button>
+  <button id="snd-toggle" class="snd" title="Sound cues for the operator, who watches the robot: soft tick = a start was pressed, hold still; rising beep = the arm follows, you can move now, falling beep = teleop ends, short beep = tail starts, double beep = recording stopped, warning tone = the policy restarts in 1 s. Browsers only play sound after a click on the page.">🔊 Sound on</button>
   <span class="safety">This page is not a safety stop. Keep a person at the black stop button.</span>
 </header>
 
@@ -707,10 +707,11 @@ $('op-main').onclick = () => {
   if (OP.moving) return ctl('move_stop');
   if (OP.rec === 'recording') return ctl('rec_stop', {colour: $('lb-colour').value});
   if (OP.active) return SV.rec_start && OP.rec === 'idle' && !OP.mustPause ? ctl('rec_start') : ctl('teleop_pause');
+  if (!busy) play('tick');   // start pressed: hold still; the rising beep says when the arm follows
   ctl('teleop_start');
 };
 $('op-rec-only').onclick = () => ctl('teleop_pause');
-$('op-main2').onclick = () => ctl('teleop_start_rec');
+$('op-main2').onclick = () => { if (!busy) play('tick'); ctl('teleop_start_rec'); };   // tick now; rising beep after the 1 s finger settle
 $('op-save').onclick = async () => {
   const ok = await ctl('rec_save', {labels: {colour: $('lb-colour').value, arena: $('lb-arena').value.trim(), cell: $('lb-cell').value.trim(), orientation: $('lb-orient').value, lighting: $('lb-light').value, description: $('lb-desc').value.trim()}});
   if (ok) { $('lb-desc').value = ''; setTimeout(loadDatasets, 3000); }   // the description belongs to that one demo
@@ -1106,7 +1107,8 @@ function tone(ac, f0, f1, dur, at, type, vol) {
   o.connect(g); g.connect(ac.destination); o.start(at); o.stop(at + dur + 0.03);
 }
 const SOUNDS = {   // returns its length in s; sounds queue up, they never overlap
-  rise: (ac, t) => { tone(ac, 450, 1100, 0.3, t); return 0.3; },          // teleop starts
+  tick: (ac, t) => { tone(ac, 1600, 1600, 0.035, t, 'sine', 0.08); return 0.035; },   // a start was pressed: hold still
+  rise: (ac, t) => { tone(ac, 450, 1100, 0.3, t); return 0.3; },          // arm teleop active: you can move now
   fall: (ac, t) => { tone(ac, 1100, 450, 0.3, t); return 0.3; },          // teleop ends
   short: (ac, t) => { tone(ac, 1000, 1000, 0.09, t); return 0.09; },      // tail starts
   double: (ac, t) => { tone(ac, 750, 750, 0.09, t); tone(ac, 750, 750, 0.09, t + 0.16); return 0.25; },   // recording stopped
@@ -1360,7 +1362,7 @@ async function polGo() {   // the big button: start or stop the loaded policy
 let RC = null;
 async function rcPost(action, body) { const r = await post('/api/recovery/' + action, body || {}); if (r && r.note) toast(r.note, true); refresh(); return r; }
 function rcLabels() { return {colour: $('lb-colour').value, arena: $('lb-arena').value.trim(), cell: $('lb-cell').value.trim(), orientation: $('lb-orient').value, lighting: $('lb-light').value, description: $('lb-desc').value.trim()}; }
-async function rcTakeOver() { if (!busy) { busy = true; try { await rcPost('takeover', {labels: rcLabels()}); } finally { busy = false; } } }
+async function rcTakeOver() { if (!busy) { play('tick'); busy = true; try { await rcPost('takeover', {labels: rcLabels()}); } finally { busy = false; } } }
 const rcCanTakeOver = r => !!(r && r.active && !r.preview && ['idle', 'policy', 'aborted'].includes(r.phase) && !(r.problems || []).length);
 function rcLabel(label) { rcPost('label', {label, provoked: !!label && $('rc-label-provoked').checked}); }
 $('rc-label-provoked').onchange = () => { const cur = RC && RC.label && RC.label.label; if (cur) rcLabel(cur); };

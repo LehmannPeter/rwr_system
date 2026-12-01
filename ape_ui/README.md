@@ -476,14 +476,16 @@ everywhere: data collection without a policy, teleop without recording, hand-onl
 
 | Sound | When |
 |---|---|
-| rising beep | teleop starts (any start or resume: arm or hand follows the glove) |
+| soft tick | a start was pressed (*Start teleop*, *Start teleop + recording*, *Take over*): hold still |
+| rising beep | "you can move now": the arm follows the glove. With *Start teleop + recording* it comes after the 1 s finger settle (the fingers follow first), at a take-over after *Finger settle* if that is above 0; never at the press. In a hand-only launch (no arm teleop) it comes when the hand follows |
 | falling beep | teleop ends (any pause or stop, after the tail or at once) |
 | short beep | Stop pressed: the tail starts |
 | double beep | the recording has stopped (the logger) |
 | warning tone (four alternating notes) | the policy restarts in 1 s (recovery mode) |
 
 They follow the 10 Hz live stream (`cues` in `/api/live`, `cue_state()` in `server.py`), so they come within about
-0.2 s; a teleop change must hold for two samples, so a flicker of the command rate stays silent. Teleop never
+0.2 s (the tick is played by the page at the press itself); a teleop change must hold for two samples, so a
+flicker of the command rate stays silent. Teleop never
 counts while a policy drives (its commands look the same) or during a smooth move to a pose. *Sound on / off* in
 the header mutes them (remembered in the browser). Browsers only play sound after a click on the page: after
 loading it, click once anywhere (switching the sound on plays the rising beep as a check). The header also shows
