@@ -465,6 +465,7 @@ input[type=range] { width: 100%; }
         <label title="The failure was caused on purpose (cube moved by hand, ...)."><input type="checkbox" id="rc-provoked"> provoked</label>
         <button id="rc-fix" hidden title="Write this failure label into the last saved recovery demo (manifest.csv and its .meta.json).">Apply to last demo</button>
         <label title="After the take-over the fingers follow the glove at once; with a settle time the arm waits this long. 0 = arm and fingers together.">Finger settle <input type="number" id="rc-settle" min="0" max="2" step="0.1" style="width:58px"> s</label>
+        <label title="The countdown starts when the recording stops (after the tail) and runs while the demo is saved; the policy starts again when both are over. 0 = as soon as the demo is saved. Cancel restart in the Operate card stops it.">Restart after <input type="number" id="rc-resume" min="0" max="30" step="0.5" style="width:58px"> s</label>
         <span class="muted" id="rc-disk"></span>
       </div>
       <div id="rc-msg"></div>
@@ -685,7 +686,7 @@ async function ctl(action, body) {
 $('op-main').onclick = () => {
   if (!OP) return;
   if (RC && RC.active) {   // teleop recovery mode: take over, stop the recording, or cancel the policy restart
-    if (RC.phase === 'resuming') return rcPost('cancel_resume');
+    if (RC.phase === 'resuming' || (RC.phase === 'saving' && RC.resume_in != null)) return rcPost('cancel_resume');
     if (RC.phase === 'operator' && OP.rec === 'recording') return ctl('rec_stop', {colour: $('lb-colour').value});
     if (rcCanTakeOver(RC)) return rcTakeOver();
     return;
@@ -883,7 +884,8 @@ function renderOperate(s) {
     if (ph === 'operator' && o.rec === 'recording' && o.stopping_in != null) { state = `Stopping in ${o.stopping_in.toFixed(1)} s`; cls = 'rec'; pillT = 'Recording the tail'; pillC = 'bad busy'; label = 'Stop now'; btnCls = 'rec big-btn'; sub = 'Keep moving naturally: this tail is the continuation of your last moves, used as their targets in training. Do not hold still: still end frames are trimmed away.'; }
     else if (ph === 'operator') { state = 'Operator drives · recording'; cls = 'rec'; pillT = 'Recovery demo'; pillC = 'bad busy'; label = 'Stop recording'; btnCls = 'rec big-btn'; sub = 'Recover and place the cube, then press Stop. The demo is saved by itself and the policy starts again.'; }
     else if (ph === 'taking_over') { state = 'Taking over…'; cls = 'warn'; pillT = 'Taking over'; pillC = 'warn busy'; label = 'Take over'; mainOn = false; }
-    else if (ph === 'saving') { state = 'Saving the recovery demo…'; cls = 'warn'; pillT = 'Saving'; pillC = 'warn busy'; label = 'Take over'; mainOn = false; sub = 'The arm holds its position.'; }
+    else if (ph === 'saving' && rc.resume_in != null) { state = rc.resume_in > 0.05 ? `Saving · policy starts again in ${Math.ceil(rc.resume_in)} s` : 'Saving · policy starts again when saved'; cls = 'warn'; pillT = 'Saving'; pillC = 'warn busy'; label = 'Cancel restart'; btnCls = 'big-btn'; sub = 'The countdown runs while the demo is saved; the policy starts when both are over. The arm holds its position: keep clear.'; }
+    else if (ph === 'saving') { state = 'Saving the recovery demo…'; cls = 'warn'; pillT = 'Saving'; pillC = 'warn busy'; label = 'Take over'; mainOn = false; sub = 'The arm holds its position. The policy restart is cancelled.'; }
     else if (ph === 'resuming') { state = `Policy starts again in ${Math.ceil(rc.resume_in || 0)} s`; cls = 'warn'; pillT = 'Policy restart'; pillC = 'warn busy'; label = 'Cancel restart'; btnCls = 'big-btn'; sub = 'Keep clear: the arm moves by itself when the countdown ends.'; }
     else {
       const can = rcCanTakeOver(rc);
@@ -1307,6 +1309,7 @@ const rcCanTakeOver = r => !!(r && r.active && !r.preview && ['idle', 'policy', 
 $('rc-failure').onchange = $('rc-provoked').onchange = () => rcPost('failure', {label: $('rc-failure').value, provoked: $('rc-provoked').checked});
 $('rc-fix').onclick = () => { if (RC && RC.last_demo && confirm(`Set the failure of ${RC.last_demo.file} to "${$('rc-failure').value || 'none'}${$('rc-provoked').checked ? ', provoked' : ''}"?`)) rcPost('failure', {label: $('rc-failure').value, provoked: $('rc-provoked').checked, apply_to_last: true}); };
 $('rc-settle').onchange = () => rcPost('settle', {value: $('rc-settle').value});
+$('rc-resume').onchange = () => rcPost('resume_s', {value: $('rc-resume').value});
 try { $('rc-on').checked = localStorage.getItem('rc_on') === '1'; } catch (e) {}
 $('rc-on').onchange = () => { try { localStorage.setItem('rc_on', $('rc-on').checked ? '1' : '0'); } catch (e) {} };
 document.addEventListener('keydown', e => {   // T: take over (only while the policy may be taken over)
@@ -1322,10 +1325,11 @@ function renderRecovery(s) {   // absent with a server from before 2026-11-30: t
   if (document.activeElement !== $('rc-failure') && $('rc-failure').value !== (r.failure.label || '')) $('rc-failure').value = r.failure.label || '';
   $('rc-provoked').checked = !!r.failure.provoked;
   if (document.activeElement !== $('rc-settle')) $('rc-settle').value = r.settle_s;
+  if (document.activeElement !== $('rc-resume') && r.resume_s != null) $('rc-resume').value = r.resume_s;
   if (r.active) { $('rc-on').checked = true; $('rc-on').disabled = true; } else $('rc-on').disabled = !!(INF && INF.running);
   updateSession();
   const name = r.active ? r.session : sessionName();
-  $('rc-session').innerHTML = r.active ? `Session <code>${esc(r.session)}</code>${r.preview ? ' · preview: take-over is off' : ''} · ${{idle: 'nobody drives', policy: r.preview ? 'the policy runs (preview)' : 'the policy drives', taking_over: 'taking over…', operator: 'the operator drives, recording', saving: 'saving the demo…', resuming: 'policy restart in ' + Math.ceil(r.resume_in || 0) + ' s', aborted: 'take-over aborted'}[r.phase] || r.phase}`
+  $('rc-session').innerHTML = r.active ? `Session <code>${esc(r.session)}</code>${r.preview ? ' · preview: take-over is off' : ''} · ${{idle: 'nobody drives', policy: r.preview ? 'the policy runs (preview)' : 'the policy drives', taking_over: 'taking over…', operator: 'the operator drives, recording', saving: r.resume_in != null ? 'saving the demo · policy restart in ' + Math.ceil(r.resume_in) + ' s, not before the save ends' : 'saving the demo…', resuming: 'policy restart in ' + Math.ceil(r.resume_in || 0) + ' s', aborted: 'take-over aborted'}[r.phase] || r.phase}`
     : name ? `Recovery demos go to session <code>${esc(name)}</code> (card 2's number and operator), labelled recovery.` : 'Set a session number in card 2.';
   const free = s.disk_free_gb;
   $('rc-disk').innerHTML = free == null ? '' : `Free disk ${free} GB` + (free < r.min_free_gb ? ` <b style="color:var(--bad)">(take-over needs ${r.min_free_gb} GB)</b>` : '');

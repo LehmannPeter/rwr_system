@@ -495,8 +495,10 @@ e.g. by moving the cube).
   take-over is broken off: the policy stays stopped, teleop is paused (the arm holds its position), a recording
   that had started is dropped, and the page says why in red. Nothing is recorded.
 - **Stop**: *Stop recording* ends the take-over with the tail (keep moving naturally, do not hold still: it is kept as the targets of the last moves, and still end frames are trimmed away). There is no review: the
-  demo is saved as it is, labelled `recovery`, and the policy starts again after a 3 s countdown (*Cancel
-  restart* in the Operate card stops that). No after-stop move in this mode, and the fingers stay powered.
+  demo is saved as it is, labelled `recovery`. The restart countdown (*Restart after* in card 4, default
+  3 s, 0 allowed; `recovery.resume_s` in the settings file) starts when the recording stops and runs while the
+  demo is saved; the policy starts again when both the save and the countdown are over. *Cancel restart* in
+  the Operate card stops it, also during the save (the demo is still saved). No after-stop move in this mode, and the fingers stay powered.
   A bad demo is removed afterwards with *Discard* in the demo list.
 - **Failure label** (card 4): missed grasp, dropped cube, wrong surface, stuck, cube pushed away, two cubes
   grasped, collision, other, plus *provoked*. It stays as set for the next take-overs; *Apply to last demo*

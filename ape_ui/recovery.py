@@ -9,15 +9,17 @@ explicit here (phase):
   policy       the policy drives
   taking_over  the take-over sequence runs (a fraction of a second)
   operator     the operator drives and a recovery demo is being recorded (incl. the tail after Stop)
-  saving       the demo is being saved (no review: it is saved as it is; Discard in the demo list removes it)
-  resuming     countdown before the policy is started again (cancel possible)
+  saving       the demo is being saved (no review: it is saved as it is; Discard in the demo list removes it); the
+               restart countdown already runs
+  resuming     saved, the countdown still runs (cancel possible)
   aborted      a take-over was refused or broken off: policy stopped, arm holding; the message says why
 
 Take-over: checks first (glove data, logger idle, robot ready, free disk, station check), then stop the policy, wait
 until its arm commands have ended (at most STOP_WAIT_S), start the recording, hand follows the glove, optional finger
 settle, then arm teleop resumes (from the arm's measured pose, so the arm does not jump). Only the operator's part is
 recorded: from the take-over to the Stop press plus the tail (Keep recording after Stop, switched on with the mode).
-After the save the policy is started again after RESUME_S, unless cancelled.
+The restart countdown (station setting resume_s, default RESUME_S, 0 allowed) starts when the logger stops, so it runs
+while the demo is saved; the policy starts again when both the save and the countdown are over, unless cancelled.
 
 The evaluated run the take-over interrupted ends with end_reason "takeover"; the recovery demo names it (eval_run), the
 policy run/checkpoint and the failure label, in its .meta.json ("recovery") and in manifest.csv (source, policy,
@@ -32,7 +34,8 @@ FAILURES = (("missed_grasp", "Missed grasp"), ("dropped_cube", "Dropped cube"), 
             ("collision", "Collision"), ("other", "Other"))
 FAILURE_KEYS = {k for k, _ in FAILURES}
 MIN_FREE_GB = 20.0      # no take-over below this: encoding is paused while a policy runs, so raw recordings pile up
-RESUME_S = 3.0          # countdown before the policy starts again after a saved recovery demo
+RESUME_S = 3.0          # default restart countdown, from the logger's stop (setting "resume_s", 0 .. MAX_RESUME_S)
+MAX_RESUME_S = 30.0
 STOP_WAIT_S = 1.5       # longest wait for the policy's arm commands to end (APE sees them stop within 0.5 s)
 GLOVE_MAX_AGE_S = 0.5
 MAX_SETTLE_S = 2.0
@@ -58,15 +61,18 @@ class Recovery:
         self.message, self.level = "", ""
         self.takeover = None        # the current or last take-over: times, policy, interrupted run, failure
         self.last_demo = None       # {"session", "file", "eval_run", "failure"} of the last saved recovery demo
-        self.resume_at = None
+        self.resume_at = None       # when the restart countdown ends (set when the logger stops)
+        self.restart_cancelled = False
         self.labels = {}
         self.pending_links = []     # (trial id, demo file, give up at): the interrupted run gets the demo's name
         self._lock = threading.Lock()
-        self.settle_s, self.failure = 0.0, {"label": "", "provoked": False}
+        self.settle_s, self.failure, self.resume_s = 0.0, {"label": "", "provoked": False}, RESUME_S
         try:
             saved = json.loads(settings_file.read_text()).get("recovery") or {}
             v = float(saved.get("settle_s", 0.0))
             self.settle_s = v if 0.0 <= v <= MAX_SETTLE_S else 0.0
+            r = float(saved.get("resume_s", RESUME_S))
+            self.resume_s = r if 0.0 <= r <= MAX_RESUME_S else RESUME_S
             f = saved.get("failure") or {}
             if f.get("label") in FAILURE_KEYS:
                 self.failure = {"label": f["label"], "provoked": bool(f.get("provoked"))}
@@ -75,7 +81,7 @@ class Recovery:
 
     # -- settings ------------------------------------------------------------------------------------------------
     def _save_settings(self):
-        self.S.update_settings(self.settings_file, recovery={"settle_s": self.settle_s, "failure": self.failure})
+        self.S.update_settings(self.settings_file, recovery={"settle_s": self.settle_s, "failure": self.failure, "resume_s": self.resume_s})
 
     def set_settle(self, value):
         try:
@@ -85,6 +91,18 @@ class Recovery:
         if not 0.0 <= v <= MAX_SETTLE_S:
             raise RecoveryError(f"The finger settle time must be between 0 and {MAX_SETTLE_S:g} s.")
         self.settle_s = round(v, 2)
+        self._save_settings()
+        return ""
+
+    def set_resume_s(self, value):
+        """Length of the restart countdown, from the logger's stop. 0: the policy starts as soon as the demo is saved."""
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            raise RecoveryError("Enter the restart countdown in seconds.")
+        if not 0.0 <= v <= MAX_RESUME_S:
+            raise RecoveryError(f"The restart countdown must be between 0 and {MAX_RESUME_S:g} s.")
+        self.resume_s = round(v, 1)
         self._save_settings()
         return ""
 
@@ -167,6 +185,7 @@ class Recovery:
             if problems:
                 raise RecoveryError("No take-over: " + "; ".join(problems) + ".")
             self.phase, self.resume_at, self.message, self.level = "taking_over", None, "", ""
+            self.restart_cancelled = False
         t0 = self.clock()
         tk = {"requested_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t0)), "run": S.inference.run, "ckpt": S.inference.ckpt,
               "eval_run": None, "failure": dict(self.failure), "settle_s": self.settle_s, "policy_was_running": bool(S.inference.policy_on)}
@@ -236,7 +255,12 @@ class Recovery:
         return columns, {**tk, "session": self.session, "policy": policy}
 
     def cancel_resume(self):
+        """Cancel the policy restart: during the save (the demo is still saved) or during the countdown after it."""
         with self._lock:
+            if self.phase == "saving" and self.resume_at is not None:
+                self.restart_cancelled, self.resume_at = True, None
+                self.message, self.level = "Policy restart cancelled; the demo is still being saved.", ""
+                return ""
             if self.phase != "resuming":
                 raise RecoveryError("The policy is not about to start.")
             self.phase, self.resume_at = "idle", None
@@ -259,13 +283,15 @@ class Recovery:
         if self.phase == "operator" and S.operate.rec == "review":
             columns, meta = self.demo_extras()
             labels = {**self.labels, "description": " ".join(("recovery " + str(self.labels.get("description") or "")).split())}
-            with self._lock:
+            with self._lock:   # the logger has stopped: the restart countdown runs from here, in parallel with the save
                 self.phase = "saving"
+                self.resume_at = None if self.restart_cancelled else now + self.resume_s
             try:
                 S.operate.rec_save(labels, recovery=(columns, meta))
             except Exception as exc:
                 with self._lock:
-                    self.phase, self.message, self.level = "idle", f"The recovery demo was not saved: {exc}", "bad"
+                    self.phase, self.resume_at = "idle", None
+                    self.message, self.level = f"The recovery demo was not saved: {exc}", "bad"
         elif self.phase == "operator" and S.operate.rec == "idle":   # recording gone without a stop (logger lost)
             with self._lock:
                 self.phase, self.message, self.level = "idle", "The recording ended without a Stop; nothing was saved.", "bad"
@@ -278,10 +304,16 @@ class Recovery:
                     self.last_demo = {"session": self.session, "file": saved, "eval_run": tk.get("eval_run"), "failure": failure_value(tk.get("failure"))}
                     if tk.get("eval_run"):
                         self.pending_links.append((tk["eval_run"], saved, now + 120.0))
-                    self.phase, self.resume_at = "resuming", now + RESUME_S
-                    self.message, self.level = f"Saved {saved}. The policy starts again in {RESUME_S:g} s.", "ok"
+                    if self.restart_cancelled or self.resume_at is None:
+                        self.phase, self.resume_at = "idle", None
+                        self.message, self.level = f"Saved {saved}. Policy restart cancelled: start it in card 4, or take over again.", "ok"
+                    else:   # the countdown started at the logger's stop; the policy starts when it is over (at once if it is)
+                        self.phase = "resuming"
+                        left = max(0.0, self.resume_at - now)
+                        self.message, self.level = f"Saved {saved}." + (f" The policy starts again in {left:.0f} s." if left >= 0.5 else " The policy starts again."), "ok"
                 else:
-                    self.phase, self.message, self.level = "idle", f"The recovery demo was not saved: {S.operate.message}", "bad"
+                    self.phase, self.resume_at = "idle", None
+                    self.message, self.level = f"The recovery demo was not saved: {S.operate.message}", "bad"
         elif self.phase == "resuming" and self.resume_at is not None and now >= self.resume_at:
             with self._lock:
                 self.phase, self.resume_at = "idle", None
@@ -326,8 +358,8 @@ class Recovery:
         return {
             "active": self.active, "session": self.session, "preview": self.preview, "phase": self.phase,
             "message": self.message, "level": self.level,
-            "resume_in": max(0.0, self.resume_at - now) if self.phase == "resuming" and self.resume_at else None,
+            "resume_in": max(0.0, self.resume_at - now) if self.phase in ("saving", "resuming") and self.resume_at is not None else None,
             "problems": self.problems() if self.active and self.phase in ("idle", "policy", "aborted") else [],
             "settle_s": self.settle_s, "failure": self.failure, "failures": [{"key": k, "label": t} for k, t in FAILURES],
-            "takeover": self.takeover, "last_demo": self.last_demo, "min_free_gb": MIN_FREE_GB, "resume_s": RESUME_S,
+            "takeover": self.takeover, "last_demo": self.last_demo, "min_free_gb": MIN_FREE_GB, "resume_s": self.resume_s,
         }

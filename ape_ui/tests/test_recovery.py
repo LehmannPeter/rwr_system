@@ -65,6 +65,7 @@ def fake_monitor(S):
             finally:
                 S.threading.Thread = real
             self.calls, self.fail, self.unready = [], set(), set()   # fail: the service answers "no"; unready: it is not up
+            self.save_delay = 0.0                                     # how long the logger's save takes
             self.policy = FakePolicy()
             self.arm_pos = [0.45, 0.0, 0.40]
 
@@ -82,7 +83,9 @@ def fake_monitor(S):
         def call(self, key, data=None, timeout=5.0):
             self.calls.append((key, data, time.time()))
             if key == "rec_save":
+                time.sleep(self.save_delay)
                 (S.RAW / S.operate.dataset / "20261130_230000.h5").write_bytes(b"h5")
+                self.calls.append(("rec_save_done", None, time.time()))
             return (key not in self.fail), ""
 
         def policy_command(self, text):
@@ -116,9 +119,9 @@ def R(S, monkeypatch):
     monkeypatch.setattr(S.inference, "ckpt", CKPT, raising=False)
     monkeypatch.setattr(S.inference, "preview", False, raising=False)
     monkeypatch.setattr(S.inference, "node_ready", lambda: True)
-    monkeypatch.setattr(rm, "RESUME_S", 0.4)
     m = S.monitor
     m.calls.clear(); m.fail.clear(); m.unready.clear()
+    m.save_delay = 0.0
     m.policy = FakePolicy()
     m.stamps["glove"] = [time.time()]
     monkeypatch.setattr(m, "stamps", {**m.stamps, "glove": [time.time() + 3600]})   # always fresh
@@ -126,12 +129,13 @@ def R(S, monkeypatch):
     S.operate.after_stop = "center"            # must be ignored in recovery mode
     S.recovery.launch_started(SES, preview=False)
     S.operate.tail_len = 0.3
+    S.recovery.resume_s = 0.4                  # the restart countdown (station setting, default 3 s)
     S.monitor.policy_command("start")          # the policy runs
     S.evals.state, S.evals.current = "running", {"id": "20261130-225900", "end_reason": None}
     S.registered.clear()
     yield S.recovery
     S.evals.state, S.evals.current = "idle", None
-    S.recovery.session, S.recovery.phase = None, "off"
+    S.recovery.session, S.recovery.phase, S.recovery.resume_s = None, "off", rm.RESUME_S
     S.operate.after_stop = "off"
     S.operate.set_stop_tail(False)
     for f in (S.RAW / SES).glob("20261130_230000*"):
@@ -179,7 +183,7 @@ def test_full_cycle(S, R, monkeypatch):
     assert ("hand_torque", False) not in [(c[0], c[1]) for c in m.calls[i_resume:]]
     assert run_watch(S, lambda: R.phase == "resuming", 5)
     info = R.info()
-    assert info["resume_in"] is not None and 0 < info["resume_in"] <= 0.4 and "starts again" in info["message"]
+    assert info["resume_in"] is not None and 0 <= info["resume_in"] <= 0.4 and "starts again" in info["message"]
     reg = S.registered[-1]
     assert reg["columns"] == {"source": "policy_recovery", "policy": f"{RUN}/checkpoint_300", "eval_run": "20261130-225900",
                               "failure": "dropped_cube;provoked"}
@@ -191,6 +195,68 @@ def test_full_cycle(S, R, monkeypatch):
     # after the countdown the policy starts again
     assert run_watch(S, lambda: R.phase == "policy", 3)
     assert started == ["start"] and S.inference.policy_on
+
+
+def _restart_times(S, R, monkeypatch, resume_s, save_s):
+    """Take over, stop, let the save take save_s: (logger stop, save end, policy start) times."""
+    started = []
+    monkeypatch.setattr(S, "policy_command", lambda action, override=False: (started.append(time.time()), S.monitor.policy_command(action), "")[2])
+    R.resume_s, S.monitor.save_delay = resume_s, save_s
+    R.watch(); R.take_over(); S.operate.rec_stop()
+    assert run_watch(S, lambda: R.phase == "policy", 15), (R.phase, R.message)
+    t = {c[0]: c[2] for c in S.monitor.calls}
+    return t["rec_stop"], t["rec_save_done"], started[0]
+
+
+def test_countdown_runs_during_the_save(S, R, monkeypatch):
+    # countdown 1.0 s, save 0.8 s: in parallel the policy starts about 1.0 s after the logger stopped, not 1.8 s
+    stop, saved, start = _restart_times(S, R, monkeypatch, 1.0, 0.8)
+    assert start >= stop + 1.0 - 0.02 and start >= saved      # never before the countdown, never before the save
+    assert start - stop < 1.6                                    # not one after the other (that would be >= 1.8 s)
+
+
+def test_a_long_save_ends_the_wait(S, R, monkeypatch):
+    # countdown 0.5 s, save 1.2 s: the countdown is over when the save ends, so the policy starts at once
+    stop, saved, start = _restart_times(S, R, monkeypatch, 0.5, 1.2)
+    assert start >= saved and start - saved < 0.4               # not a second countdown after the save (>= 0.5 s)
+
+
+def test_zero_countdown_starts_when_saved(S, R, monkeypatch):
+    stop, saved, start = _restart_times(S, R, monkeypatch, 0.0, 0.3)
+    assert start >= saved and start - saved < 0.4
+
+
+def test_countdown_shown_during_the_save(S, R, monkeypatch):
+    monkeypatch.setattr(S, "policy_command", lambda action, override=False: "")
+    R.resume_s, S.monitor.save_delay = 2.0, 1.0
+    R.watch(); R.take_over(); S.operate.rec_stop()
+    assert run_watch(S, lambda: R.phase == "saving", 5)
+    info = R.info()
+    assert info["phase"] == "saving" and info["resume_in"] is not None and 1.0 < info["resume_in"] <= 2.0
+    assert run_watch(S, lambda: R.phase == "resuming", 5)
+    assert 0 < R.info()["resume_in"] < 1.2
+
+
+def test_cancel_during_the_save(S, R, monkeypatch):
+    started = []
+    monkeypatch.setattr(S, "policy_command", lambda action, override=False: started.append(action) or "")
+    R.resume_s, S.monitor.save_delay = 0.2, 0.8
+    R.watch(); R.take_over(); S.operate.rec_stop()
+    assert run_watch(S, lambda: R.phase == "saving", 5)
+    R.cancel_resume()
+    assert R.phase == "saving" and R.info()["resume_in"] is None and "still being saved" in R.message
+    assert run_watch(S, lambda: R.phase == "idle", 5)
+    time.sleep(0.4); R.watch()
+    assert started == [] and R.last_demo["file"] == "20261130_230000.h5" and "cancelled" in R.message   # saved, not restarted
+
+
+def test_restart_countdown_setting(S, R):
+    for bad in (-1, 31, "x"):
+        with pytest.raises(S.recovery_mode.RecoveryError):
+            R.set_resume_s(bad)
+    R.set_resume_s(0)
+    assert json.loads(Path(os.environ["APE_SETTINGS_FILE"]).read_text())["recovery"]["resume_s"] == 0.0 and R.info()["resume_s"] == 0.0
+    R.set_resume_s(3)
 
 
 def test_countdown_can_be_cancelled(S, R, monkeypatch):
@@ -337,6 +403,9 @@ def test_http(S, R):
     assert c.post("/api/recovery/failure", json={"label": "nope"}).status_code == 409
     assert c.post("/api/recovery/settle", json={"value": 0.1}).json()["recovery"]["settle_s"] == 0.1
     c.post("/api/recovery/settle", json={"value": 0})
+    assert c.post("/api/recovery/resume_s", json={"value": 1.5}).json()["recovery"]["resume_s"] == 1.5
+    assert c.post("/api/recovery/resume_s", json={"value": -2}).status_code == 409
+    c.post("/api/recovery/resume_s", json={"value": 0.4})
     r = c.post("/api/recovery/takeover", json={"labels": {"colour": "blue"}})
     assert r.status_code == 200 and r.json()["recovery"]["phase"] == "operator"
     assert c.post("/api/inference/stop", json={}).status_code == 409   # the demo would be lost

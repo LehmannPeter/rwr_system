@@ -1967,7 +1967,7 @@ def recovery_watch():
 
 @app.post("/api/recovery/{action}")
 async def recovery_control(action: str, request: Request):
-    """Teleop recovery mode: takeover {labels}, cancel_resume, settle {value}, failure {label, provoked, apply_to_last}."""
+    """Teleop recovery mode: takeover {labels}, cancel_resume, settle {value}, resume_s {value}, failure {label, provoked, apply_to_last}."""
     try:
         body = await request.json()
     except Exception:
@@ -1976,6 +1976,7 @@ async def recovery_control(action: str, request: Request):
         "takeover": lambda: recovery.take_over(body.get("labels") if isinstance(body.get("labels"), dict) else None),
         "cancel_resume": recovery.cancel_resume,
         "settle": lambda: recovery.set_settle(body.get("value")),
+        "resume_s": lambda: recovery.set_resume_s(body.get("value")),
         "failure": lambda: recovery.set_failure(str(body.get("label") or ""), bool(body.get("provoked")), bool(body.get("apply_to_last"))),
     }
     if action not in actions:
