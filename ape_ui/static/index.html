@@ -45,6 +45,13 @@ main { max-width: 1180px; margin: 0 auto; padding: 18px 16px 60px; display: grid
 .pill.warn { background: var(--warn-bg); color: var(--warn); }
 .pill.bad { background: var(--bad-bg); color: var(--bad); }
 .pill.busy::before { animation: blink 1s infinite; }
+.pill.orange { background: #ffe8cc; color: #b35900; }
+button.snd { font-size: 15px; font-weight: 700; padding: 5px 12px; }
+button.snd.off { background: var(--bad-bg); color: var(--bad); }
+.rc-labels { margin-top: 10px; }
+.rc-labels .lb { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.rc-labels .lb button { font-size: 17px; font-weight: 600; padding: 12px 16px; min-width: 150px; }
+.rc-labels .lb button.on { background: var(--ink); color: var(--bg); }
 @keyframes blink { 50% { opacity: .25; } }
 button { font: inherit; font-weight: 600; padding: 7px 14px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
 a.btn { display: inline-block; text-decoration: none; font: inherit; font-weight: 600; padding: 7px 14px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
@@ -207,6 +214,8 @@ input[type=range] { width: 100%; }
 <header>
   <h1>APE UI · Cube Sorting</h1>
   <span class="pill" id="hdr-robot">Robot: no data</span>
+  <span class="pill" id="hdr-disk" title="Free disk space for recordings: orange under 50 GB, red under 20 GB.">Disk: …</span>
+  <button id="snd-toggle" class="snd" title="Sound cues for the operator, who watches the robot: rising beep = teleop starts, falling beep = teleop ends, short beep = tail starts, double beep = recording stopped, warning tone = the policy restarts in 1 s. Browsers only play sound after a click on the page.">🔊 Sound on</button>
   <span class="safety">This page is not a safety stop. Keep a person at the black stop button.</span>
 </header>
 
@@ -245,6 +254,12 @@ input[type=range] { width: 100%; }
         <div class="row" style="margin-top:10px; display:none" id="op-review">
           <button class="primary big-btn" id="op-save" style="min-width:150px">Save demo</button>
           <button class="danger" id="op-discard">Discard</button>
+        </div>
+        <div class="rc-labels" id="rc-labels" hidden>
+          <div class="t" id="rc-labels-h">What went wrong before the take-over?</div>
+          <div class="lb" id="rc-label-btns"></div>
+          <label style="font-size:16px"><input type="checkbox" id="rc-label-provoked"> provoked (caused on purpose)</label>
+          <div class="muted" id="rc-labels-d"></div>
         </div>
         <div id="op-msg"></div>
         <div id="op-attn"></div>
@@ -455,15 +470,12 @@ input[type=range] { width: 100%; }
         <button id="pol-center" hidden title="The same move as Move to center in the Operate card: smooth, about 10 cm per second. Works without the station launch and before or after a policy run, not while the policy drives the arm.">Move to center</button>
       </div>
     </div>
-    <div class="toggle" id="rc-panel" style="display:block; margin:8px 0" title="Teleop recovery mode: while the policy runs, Take over (Operate card, key T) hands the robot to the glove and records your recovery as a demo. Stop ends it (with the tail), the demo is saved and the policy starts again after 3 s.">
+    <div class="toggle" id="rc-panel" style="display:block; margin:8px 0" title="Teleop recovery mode: while the policy runs, Take over (Operate card) hands the robot to the glove and records your recovery as a demo. Stop ends it (with the tail), the demo is saved and the policy starts again after 3 s.">
       <div class="row" style="gap:6px 14px; flex-wrap:wrap">
         <label><input type="checkbox" id="rc-on"> <b>Teleop recovery mode</b></label>
         <span class="muted" id="rc-session"></span>
       </div>
       <div class="row" style="gap:6px 14px; flex-wrap:wrap; margin-top:6px">
-        <label title="What went wrong before the take-over. Stays as set for the next take-overs; Apply to last demo corrects the demo saved last.">Failure <select id="rc-failure"></select></label>
-        <label title="The failure was caused on purpose (cube moved by hand, ...)."><input type="checkbox" id="rc-provoked"> provoked</label>
-        <button id="rc-fix" hidden title="Write this failure label into the last saved recovery demo (manifest.csv and its .meta.json).">Apply to last demo</button>
         <label title="After the take-over the fingers follow the glove at once; with a settle time the arm waits this long. 0 = arm and fingers together.">Finger settle <input type="number" id="rc-settle" min="0" max="2" step="0.1" style="width:58px"> s</label>
         <label title="The countdown starts when the recording stops (after the tail) and runs while the demo is saved; the policy starts again when both are over. 0 = as soon as the demo is saved. Cancel restart in the Operate card stops it.">Restart after <input type="number" id="rc-resume" min="0" max="30" step="0.5" style="width:58px"> s</label>
         <span class="muted" id="rc-disk"></span>
@@ -892,7 +904,7 @@ function renderOperate(s) {
       state = rc.preview ? (ph === 'policy' ? 'Preview: the policy runs, nothing is sent to the robot' : 'Preview: policy stopped')
         : ph === 'policy' ? 'Policy drives' : ph === 'aborted' ? 'Take-over aborted: policy stopped, arm holding' : 'Nobody drives (policy stopped)';
       cls = ph === 'aborted' ? 'bad' : ph === 'policy' ? 'ok' : 'idle'; pillT = ph === 'policy' ? 'Policy running' : 'Recovery mode'; pillC = ph === 'policy' ? 'ok' : '';
-      label = 'Take over (T)'; btnCls = 'rec big-btn'; mainOn = can;
+      label = 'Take over'; btnCls = 'rec big-btn'; mainOn = can;
       sub = rc.preview ? 'Preview: the policy drives nothing, so there is nothing to take over. Compare the Prediction time in card 4.'
         : can ? 'Hold the glove where the robot hand is, then Take over: the policy stops and your recovery is recorded.' : 'Take-over not possible now: ' + (rc.problems || []).join('; ') + '.';
     }
@@ -1079,7 +1091,51 @@ function renderLive(d) {
       + check('Hand mass set in Desk', `${f2(fr.m_ee)} kg, centre ${fr.com_ee.map(v => (v * 100).toFixed(0)).join(' / ')} cm`) : '';
   }
 }
-(function liveStream() { const es = new EventSource('/api/live'); es.onmessage = ev => { try { renderLive(JSON.parse(ev.data)); } catch (e) { console.error('live view', e); document.body.dataset.liveError = String(e && e.stack || e).slice(0, 300); } }; })();
+/* ---------- sound cues (2026-12-01): the operator watches the robot, not the screen ---------- */
+let AC = null, sndNext = 0;
+const sndMuted = () => { try { return localStorage.getItem('snd_muted') === '1'; } catch (e) { return false; } };
+function audio() {   // browsers start audio only after a click or key press on the page
+  if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
+  if (AC.state === 'suspended') AC.resume();
+  return AC;
+}
+function tone(ac, f0, f1, dur, at, type, vol) {
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type || 'sine'; o.frequency.setValueAtTime(f0, at); o.frequency.linearRampToValueAtTime(f1, at + dur);
+  g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(vol || 0.3, at + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+  o.connect(g); g.connect(ac.destination); o.start(at); o.stop(at + dur + 0.03);
+}
+const SOUNDS = {   // returns its length in s; sounds queue up, they never overlap
+  rise: (ac, t) => { tone(ac, 450, 1100, 0.3, t); return 0.3; },          // teleop starts
+  fall: (ac, t) => { tone(ac, 1100, 450, 0.3, t); return 0.3; },          // teleop ends
+  short: (ac, t) => { tone(ac, 1000, 1000, 0.09, t); return 0.09; },      // tail starts
+  double: (ac, t) => { tone(ac, 750, 750, 0.09, t); tone(ac, 750, 750, 0.09, t + 0.16); return 0.25; },   // recording stopped
+  warn: (ac, t) => { for (let i = 0; i < 4; i++) tone(ac, i % 2 ? 620 : 930, i % 2 ? 620 : 930, 0.13, t + i * 0.15, 'square', 0.2); return 0.6; },   // policy restarts in 1 s
+};
+function play(name) {
+  if (sndMuted()) return;
+  const ac = audio(); if (!ac) return;
+  const t = Math.max(ac.currentTime + 0.01, sndNext);
+  sndNext = t + SOUNDS[name](ac, t) + 0.08;
+}
+function renderSoundToggle() { const m = sndMuted(); $('snd-toggle').textContent = m ? '🔇 Sound off' : '🔊 Sound on'; $('snd-toggle').classList.toggle('off', m); }
+$('snd-toggle').onclick = () => { try { localStorage.setItem('snd_muted', sndMuted() ? '0' : '1'); } catch (e) {} renderSoundToggle(); if (!sndMuted()) play('rise'); };
+document.addEventListener('pointerdown', () => { if (!sndMuted()) audio(); });
+renderSoundToggle();
+let CUE = null;   // last cue state seen: {tele, teleN (samples the new state was seen), rec, tail, warned}
+function cueCheck(c) {   // from the 10 Hz live stream; teleop changes must hold for 2 samples (0.2 s), so a flicker is silent
+  if (!c) return;
+  if (!CUE) { CUE = {tele: c.teleop, pend: null, n: 0, rec: c.rec, tail: c.tail, warned: null}; return; }
+  if (c.tail && !CUE.tail) play('short');
+  if (CUE.rec === 'recording' && c.rec !== 'recording') play('double');
+  if (c.teleop !== CUE.tele) {
+    if (CUE.pend === c.teleop) CUE.n += 1; else { CUE.pend = c.teleop; CUE.n = 1; }
+    if (CUE.n >= 2) { CUE.tele = c.teleop; CUE.pend = null; play(c.teleop ? 'rise' : 'fall'); }
+  } else { CUE.pend = null; }
+  if (c.restart_in != null && c.restart_in <= 1.0 && CUE.warned !== c.restart_key) { CUE.warned = c.restart_key; play('warn'); }
+  CUE.rec = c.rec; CUE.tail = c.tail;
+}
+(function liveStream() { const es = new EventSource('/api/live'); es.onmessage = ev => { let d; try { d = JSON.parse(ev.data); } catch (e) { return; } try { cueCheck(d.cues); } catch (e) { console.error('sound cues', e); } try { renderLive(d); } catch (e) { console.error('live view', e); document.body.dataset.liveError = String(e && e.stack || e).slice(0, 300); } }; })();
 /* cameras: fetch single frames so no connection stays open */
 for (const cam of ['oakd_front_view', 'oakd_wrist_view']) {
   const img = $('cam-' + cam), none = $('none-' + cam);
@@ -1306,24 +1362,33 @@ async function rcPost(action, body) { const r = await post('/api/recovery/' + ac
 function rcLabels() { return {colour: $('lb-colour').value, arena: $('lb-arena').value.trim(), cell: $('lb-cell').value.trim(), orientation: $('lb-orient').value, lighting: $('lb-light').value, description: $('lb-desc').value.trim()}; }
 async function rcTakeOver() { if (!busy) { busy = true; try { await rcPost('takeover', {labels: rcLabels()}); } finally { busy = false; } } }
 const rcCanTakeOver = r => !!(r && r.active && !r.preview && ['idle', 'policy', 'aborted'].includes(r.phase) && !(r.problems || []).length);
-$('rc-failure').onchange = $('rc-provoked').onchange = () => rcPost('failure', {label: $('rc-failure').value, provoked: $('rc-provoked').checked});
-$('rc-fix').onclick = () => { if (RC && RC.last_demo && confirm(`Set the failure of ${RC.last_demo.file} to "${$('rc-failure').value || 'none'}${$('rc-provoked').checked ? ', provoked' : ''}"?`)) rcPost('failure', {label: $('rc-failure').value, provoked: $('rc-provoked').checked, apply_to_last: true}); };
+function rcLabel(label) { rcPost('label', {label, provoked: !!label && $('rc-label-provoked').checked}); }
+$('rc-label-provoked').onchange = () => { const cur = RC && RC.label && RC.label.label; if (cur) rcLabel(cur); };
 $('rc-settle').onchange = () => rcPost('settle', {value: $('rc-settle').value});
 $('rc-resume').onchange = () => rcPost('resume_s', {value: $('rc-resume').value});
 try { $('rc-on').checked = localStorage.getItem('rc_on') === '1'; } catch (e) {}
 $('rc-on').onchange = () => { try { localStorage.setItem('rc_on', $('rc-on').checked ? '1' : '0'); } catch (e) {} };
-document.addEventListener('keydown', e => {   // T: take over (only while the policy may be taken over)
-  if (e.key !== 't' && e.key !== 'T' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-  const t = e.target, tag = t && t.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable) || (t && t.closest && t.closest('.xterm'))) return;
-  if (rcCanTakeOver(RC)) { e.preventDefault(); rcTakeOver(); }
-});
+// Take over has no key on purpose (2026-12-01): only the button, so a stray key press cannot hand the robot to the glove.
+function renderRcLabels(r) {   // large failure-label buttons from the logger's stop until the next take-over
+  const show = r.active && !r.preview && r.label_for && ['operator', 'saving', 'resuming', 'idle', 'policy', 'aborted'].includes(r.phase)
+    && (r.label_for !== 'pending' || r.phase === 'saving' || (r.phase === 'operator' && OP && OP.stopping_in != null));
+  $('rc-labels').hidden = !show;
+  if (!show) return;
+  const cur = (r.label && r.label.label) || '';
+  const h = r.failures.map(f => `<button data-l="${esc(f.key)}" class="${f.key === cur ? 'on' : ''}">${esc(f.label)}</button>`).join('')
+    + `<button data-l="" class="${cur ? '' : 'on'}" title="No label">none</button>`;
+  if ($('rc-label-btns').innerHTML !== h) {
+    $('rc-label-btns').innerHTML = h;
+    for (const b of $('rc-label-btns').querySelectorAll('button')) b.onclick = () => rcLabel(b.dataset.l);
+  }
+  if (document.activeElement !== $('rc-label-provoked')) $('rc-label-provoked').checked = !!(r.label && r.label.provoked);
+  $('rc-labels-d').textContent = r.label_for === 'pending' ? 'For the demo being saved: written as soon as it is saved. Without a choice it is saved without a label.'
+    : `For the last saved recovery demo ${r.label_for}: a click corrects its label (manifest.csv and .meta.json).`;
+}
 function renderRecovery(s) {   // absent with a server from before 2026-11-30: the panel stays as it is
   const r = s.recovery; RC = r || null;
   if (!r) return;
-  if (!$('rc-failure').options.length) $('rc-failure').innerHTML = '<option value="">none</option>' + r.failures.map(f => `<option value="${esc(f.key)}">${esc(f.label)}</option>`).join('');
-  if (document.activeElement !== $('rc-failure') && $('rc-failure').value !== (r.failure.label || '')) $('rc-failure').value = r.failure.label || '';
-  $('rc-provoked').checked = !!r.failure.provoked;
+  renderRcLabels(r);
   if (document.activeElement !== $('rc-settle')) $('rc-settle').value = r.settle_s;
   if (document.activeElement !== $('rc-resume') && r.resume_s != null) $('rc-resume').value = r.resume_s;
   if (r.active) { $('rc-on').checked = true; $('rc-on').disabled = true; } else $('rc-on').disabled = !!(INF && INF.running);
@@ -1333,8 +1398,6 @@ function renderRecovery(s) {   // absent with a server from before 2026-11-30: t
     : name ? `Recovery demos go to session <code>${esc(name)}</code> (card 2's number and operator), labelled recovery.` : 'Set a session number in card 2.';
   const free = s.disk_free_gb;
   $('rc-disk').innerHTML = free == null ? '' : `Free disk ${free} GB` + (free < r.min_free_gb ? ` <b style="color:var(--bad)">(take-over needs ${r.min_free_gb} GB)</b>` : '');
-  $('rc-fix').hidden = !r.last_demo;
-  if (r.last_demo) $('rc-fix').title = `Write this failure label into ${r.last_demo.file} (now: ${r.last_demo.failure || 'none'}).`;
   const probs = r.active && ['idle', 'policy', 'aborted'].includes(r.phase) && !r.preview && (r.problems || []).length ? `<div class="note warn">Take-over not possible now: ${esc(r.problems.join('; '))}.</div>` : '';
   const msg = r.message ? `<div class="note ${r.level === 'bad' ? 'bad' : r.level === 'ok' ? 'ok' : 'warn'}">${esc(r.message)}</div>` : '';
   const h = msg + probs;
@@ -1798,6 +1861,7 @@ function render(s) {
   }
   $('robot-big').textContent = big; $('robot-big').className = 'big ' + cls; $('robot-sub').textContent = sub; $('robot-help').innerHTML = help;
   pill($('hdr-robot'), 'Robot: ' + big, cls === 'idle' ? '' : cls);
+  if (s.disk_free_gb != null) pill($('hdr-disk'), `Disk: ${Math.round(s.disk_free_gb)} GB free`, s.disk_free_gb < 20 ? 'bad' : s.disk_free_gb < 50 ? 'orange' : '');
 
   let h = '';
   if (r) h += check('Control success rate', r.success_rate.toFixed(2), r.mode !== 'ready' ? '' : r.success_rate > 0.95 ? 'ok' : 'warn');

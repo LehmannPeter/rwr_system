@@ -147,7 +147,7 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      and the page says so). With anything but Stay the arm moves there by itself as soon as
      the recording has stopped (the fingers stay powered until it arrives). The choice is
      remembered (`~/.ros/ape_ui_settings.json`).
-   - *Keep recording after Stop* (since 2026-11-30, off by default): with it on, *Stop
+   - *Keep recording after Stop* (since 2026-11-30; on by default since 2026-12-01, switchable): with it on, *Stop
      recording and pause* starts a 2.0 s countdown (`stop_tail_s` in the settings file,
      0.5–10 s); teleop and the recording go on and stop by themselves, then the after-stop
      move starts. Keep moving naturally during it: the tail is the continuation of the last
@@ -469,6 +469,26 @@ edge of the image.
 Not checked yet: brightness against the *Lighting* label (auto-exposure evens day and night out, so a
 useful rule needs its own study).
 
+## Sound cues and header
+
+Since 2026-12-01 the page plays short sounds, because the operator watches the robot, not the screen. They work
+everywhere: data collection without a policy, teleop without recording, hand-only teleop and recovery take-overs.
+
+| Sound | When |
+|---|---|
+| rising beep | teleop starts (any start or resume: arm or hand follows the glove) |
+| falling beep | teleop ends (any pause or stop, after the tail or at once) |
+| short beep | Stop pressed: the tail starts |
+| double beep | the recording has stopped (the logger) |
+| warning tone (four alternating notes) | the policy restarts in 1 s (recovery mode) |
+
+They follow the 10 Hz live stream (`cues` in `/api/live`, `cue_state()` in `server.py`), so they come within about
+0.2 s; a teleop change must hold for two samples, so a flicker of the command rate stays silent. Teleop never
+counts while a policy drives (its commands look the same) or during a smooth move to a pose. *Sound on / off* in
+the header mutes them (remembered in the browser). Browsers only play sound after a click on the page: after
+loading it, click once anywhere (switching the sound on plays the rising beep as a check). The header also shows
+the free disk space: orange under 50 GB, red under 20 GB.
+
 ## Teleop recovery mode (card 4 + Operate card)
 
 Since 2026-11-30 (`recovery.py`): while a policy runs, the operator can take over with the glove, and the
@@ -484,7 +504,8 @@ e.g. by moving the cube).
   after Stop* is switched on. A live start needs at least 20 GB of free disk. *Start preview* with the box ticked
   starts the same launch with the policy in preview and take-over off: to compare *Prediction time* with and
   without the retargeter running on the GPU.
-- **Take over** (Operate card, big button or key **T**, only while nothing is pending): checks first (glove
+- **Take over** (Operate card, the big button only: no key, so a stray key press cannot hand the robot to the glove;
+  only while nothing is pending): checks first (glove
   data, logger idle, robot ready, at least 20 GB free, no unconfirmed station check item); then the policy is
   stopped and its evaluated run ends with `end_reason` `takeover`; APE waits until the policy's arm commands
   have ended (at most 1.5 s), starts the recording, switches the fingers to the glove, waits *Finger settle*
@@ -497,12 +518,16 @@ e.g. by moving the cube).
 - **Stop**: *Stop recording* ends the take-over with the tail (keep moving naturally, do not hold still: it is kept as the targets of the last moves, and still end frames are trimmed away). There is no review: the
   demo is saved as it is, labelled `recovery`. The restart countdown (*Restart after* in card 4, default
   3 s, 0 allowed; `recovery.resume_s` in the settings file) starts when the recording stops and runs while the
-  demo is saved; the policy starts again when both the save and the countdown are over. *Cancel restart* in
-  the Operate card stops it, also during the save (the demo is still saved). No after-stop move in this mode, and the fingers stay powered.
+  demo is saved; the policy starts again when both the save and the countdown are over, and at least 1 s after
+  the save, so the warning tone (see *Sound cues*) always comes 1 s before the restart (with 0 s the policy
+  starts 1 s after the save). *Cancel restart* in the Operate card stops it, also during the save (the demo is
+  still saved). No after-stop move in this mode, and the fingers stay powered.
   A bad demo is removed afterwards with *Discard* in the demo list.
-- **Failure label** (card 4): missed grasp, dropped cube, wrong surface, stuck, cube pushed away, two cubes
-  grasped, collision, other, plus *provoked*. It stays as set for the next take-overs; *Apply to last demo*
-  corrects the demo saved last (`manifest.csv` and its `.meta.json`).
+- **Failure label**: from the Stop press on, the Operate card shows large label buttons (missed grasp, dropped
+  cube, wrong surface, stuck, cube pushed away, two cubes grasped, collision, other, none) and a *provoked* tick.
+  The demo is saved without a label if none is chosen; a label chosen during the tail is saved with the demo, one
+  chosen during the save is written as soon as it is saved, and a later click corrects the last saved recovery
+  demo (`manifest.csv` and its `.meta.json`), until the next take-over. If the save fails, the label is dropped.
 - **What is stored**: only the operator's part, from the take-over to the Stop press plus the tail. The demo's
   `.meta.json` gets `recovery` (policy run/checkpoint, the interrupted evaluated run, failure, settle time,
   timing of the take-over) and `manifest.csv` the columns `source` = `policy_recovery`, `policy`, `eval_run`,

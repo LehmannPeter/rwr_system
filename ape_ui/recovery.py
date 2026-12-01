@@ -19,7 +19,12 @@ until its arm commands have ended (at most STOP_WAIT_S), start the recording, ha
 settle, then arm teleop resumes (from the arm's measured pose, so the arm does not jump). Only the operator's part is
 recorded: from the take-over to the Stop press plus the tail (Keep recording after Stop, switched on with the mode).
 The restart countdown (station setting resume_s, default RESUME_S, 0 allowed) starts when the logger stops, so it runs
-while the demo is saved; the policy starts again when both the save and the countdown are over, unless cancelled.
+while the demo is saved; the policy starts again when both the save and the countdown are over, and at least WARN_S after
+the save, so the page's warning tone always comes WARN_S before the restart; unless cancelled.
+
+Failure label: the demo is saved without one. After the logger's stop the Operate card shows large label buttons; a label
+chosen while the demo is still being saved is written as soon as it is saved, one chosen later corrects the last saved
+recovery demo (manifest.csv failure column and the .meta.json), until the next take-over.
 
 The evaluated run the take-over interrupted ends with end_reason "takeover"; the recovery demo names it (eval_run), the
 policy run/checkpoint and the failure label, in its .meta.json ("recovery") and in manifest.csv (source, policy,
@@ -36,6 +41,7 @@ FAILURE_KEYS = {k for k, _ in FAILURES}
 MIN_FREE_GB = 20.0      # no take-over below this: encoding is paused while a policy runs, so raw recordings pile up
 RESUME_S = 3.0          # default restart countdown, from the logger's stop (setting "resume_s", 0 .. MAX_RESUME_S)
 MAX_RESUME_S = 30.0
+WARN_S = 1.0            # the restart never comes sooner after the save: the page plays its warning tone WARN_S before
 STOP_WAIT_S = 1.5       # longest wait for the policy's arm commands to end (APE sees them stop within 0.5 s)
 GLOVE_MAX_AGE_S = 0.5
 MAX_SETTLE_S = 2.0
@@ -66,22 +72,20 @@ class Recovery:
         self.labels = {}
         self.pending_links = []     # (trial id, demo file, give up at): the interrupted run gets the demo's name
         self._lock = threading.Lock()
-        self.settle_s, self.failure, self.resume_s = 0.0, {"label": "", "provoked": False}, RESUME_S
+        self.settle_s, self.resume_s = 0.0, RESUME_S
+        self.pending_label = None   # a failure label chosen before the demo is saved: written when it is
         try:
             saved = json.loads(settings_file.read_text()).get("recovery") or {}
             v = float(saved.get("settle_s", 0.0))
             self.settle_s = v if 0.0 <= v <= MAX_SETTLE_S else 0.0
             r = float(saved.get("resume_s", RESUME_S))
             self.resume_s = r if 0.0 <= r <= MAX_RESUME_S else RESUME_S
-            f = saved.get("failure") or {}
-            if f.get("label") in FAILURE_KEYS:
-                self.failure = {"label": f["label"], "provoked": bool(f.get("provoked"))}
         except Exception:
             pass
 
     # -- settings ------------------------------------------------------------------------------------------------
     def _save_settings(self):
-        self.S.update_settings(self.settings_file, recovery={"settle_s": self.settle_s, "failure": self.failure, "resume_s": self.resume_s})
+        self.S.update_settings(self.settings_file, recovery={"settle_s": self.settle_s, "resume_s": self.resume_s})
 
     def set_settle(self, value):
         try:
@@ -106,27 +110,32 @@ class Recovery:
         self._save_settings()
         return ""
 
-    def set_failure(self, label, provoked=False, apply_to_last=False):
-        """The failure label for the next take-over (sticky); apply_to_last also corrects the last saved recovery demo."""
+    def set_label(self, label, provoked=False):
+        """Failure label of the recovery demo just recorded: written into it once it is saved (pending while it is saved),
+        or a correction of the last saved one. An empty label removes it."""
         if label and label not in FAILURE_KEYS:
             raise RecoveryError("Unknown failure label.")
-        self.failure = {"label": label or "", "provoked": bool(provoked) and bool(label)}
-        self._save_settings()
-        if not apply_to_last:
-            return ""
-        d = self.last_demo
-        if not d:
+        failure = {"label": label or "", "provoked": bool(provoked) and bool(label)}
+        with self._lock:
+            if self.phase in ("operator", "saving"):
+                self.pending_label = failure
+                return f"Failure label {failure_value(failure) or 'none'}: written when the demo is saved."
+        if not self.last_demo:
             raise RecoveryError("No recovery demo saved in this sitting yet.")
-        value, stem = failure_value(self.failure), d["file"].rsplit(".", 1)[0]
+        return self._write_label(failure)
+
+    def _write_label(self, failure):
+        d, value = self.last_demo, failure_value(failure)
+        stem = d["file"].rsplit(".", 1)[0]
         try:
             self.S.station.set_field(d["session"], stem, "failure", value)
         except Exception as exc:
             raise RecoveryError(f"manifest.csv not changed: {exc}")
         try:
-            self.S.station.update_meta(d["session"], stem, ("recovery", "failure"), dict(self.failure))
+            self.S.station.update_meta(d["session"], stem, ("recovery", "failure"), dict(failure))
         except Exception as exc:
             raise RecoveryError(f"manifest.csv changed, but not the demo's .meta.json: {exc}")
-        d["failure"] = value
+        d["failure"], d["label"] = value, dict(failure)
         return f"Failure of {d['file']} set to {value or 'none'}."
 
     # -- launch ----------------------------------------------------------------------------------------------------
@@ -185,10 +194,10 @@ class Recovery:
             if problems:
                 raise RecoveryError("No take-over: " + "; ".join(problems) + ".")
             self.phase, self.resume_at, self.message, self.level = "taking_over", None, "", ""
-            self.restart_cancelled = False
+            self.restart_cancelled, self.pending_label = False, None
         t0 = self.clock()
         tk = {"requested_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t0)), "run": S.inference.run, "ckpt": S.inference.ckpt,
-              "eval_run": None, "failure": dict(self.failure), "settle_s": self.settle_s, "policy_was_running": bool(S.inference.policy_on)}
+              "eval_run": None, "failure": None, "settle_s": self.settle_s, "policy_was_running": bool(S.inference.policy_on)}
         recording = resumed = False
         try:
             if S.inference.policy_on:
@@ -251,7 +260,7 @@ class Recovery:
         tk = self.takeover or {}
         policy = f"{tk.get('run') or ''}/{(tk.get('ckpt') or '').rsplit('/', 1)[-1].rsplit('.', 1)[0]}".strip("/")
         columns = {"source": "policy_recovery", "policy": policy, "eval_run": tk.get("eval_run") or "",
-                   "failure": failure_value(tk.get("failure"))}
+                   "failure": failure_value(tk.get("failure"))}   # a label chosen during the tail; else empty
         return columns, {**tk, "session": self.session, "policy": policy}
 
     def cancel_resume(self):
@@ -281,6 +290,9 @@ class Recovery:
             return
         now = self.clock()
         if self.phase == "operator" and S.operate.rec == "review":
+            with self._lock:   # a label chosen during the tail is saved with the demo
+                if self.pending_label is not None and self.takeover is not None:
+                    self.takeover["failure"], self.pending_label = dict(self.pending_label), None
             columns, meta = self.demo_extras()
             labels = {**self.labels, "description": " ".join(("recovery " + str(self.labels.get("description") or "")).split())}
             with self._lock:   # the logger has stopped: the restart countdown runs from here, in parallel with the save
@@ -290,7 +302,7 @@ class Recovery:
                 S.operate.rec_save(labels, recovery=(columns, meta))
             except Exception as exc:
                 with self._lock:
-                    self.phase, self.resume_at = "idle", None
+                    self.phase, self.resume_at, self.pending_label = "idle", None, None
                     self.message, self.level = f"The recovery demo was not saved: {exc}", "bad"
         elif self.phase == "operator" and S.operate.rec == "idle":   # recording gone without a stop (logger lost)
             with self._lock:
@@ -301,20 +313,28 @@ class Recovery:
             with self._lock:
                 if ok:
                     tk = self.takeover or {}
-                    self.last_demo = {"session": self.session, "file": saved, "eval_run": tk.get("eval_run"), "failure": failure_value(tk.get("failure"))}
+                    self.last_demo = {"session": self.session, "file": saved, "eval_run": tk.get("eval_run"), "failure": failure_value(tk.get("failure")),
+                                      "label": dict(tk.get("failure") or {"label": "", "provoked": False})}
                     if tk.get("eval_run"):
                         self.pending_links.append((tk["eval_run"], saved, now + 120.0))
                     if self.restart_cancelled or self.resume_at is None:
                         self.phase, self.resume_at = "idle", None
                         self.message, self.level = f"Saved {saved}. Policy restart cancelled: start it in card 4, or take over again.", "ok"
-                    else:   # the countdown started at the logger's stop; the policy starts when it is over (at once if it is)
+                    else:   # the countdown started at the logger's stop; the policy starts when it is over, and WARN_S after the save at the earliest
                         self.phase = "resuming"
+                        self.resume_at = max(self.resume_at, now + WARN_S)
                         left = max(0.0, self.resume_at - now)
                         self.message, self.level = f"Saved {saved}." + (f" The policy starts again in {left:.0f} s." if left >= 0.5 else " The policy starts again."), "ok"
                 else:
-                    self.phase, self.resume_at = "idle", None
+                    self.phase, self.resume_at, self.pending_label = "idle", None, None   # the label must not go to an older demo
                     self.message, self.level = f"The recovery demo was not saved: {S.operate.message}", "bad"
-        elif self.phase == "resuming" and self.resume_at is not None and now >= self.resume_at:
+        if self.pending_label is not None and self.last_demo and self.phase not in ("operator", "saving", "taking_over"):
+            label, self.pending_label = self.pending_label, None
+            try:
+                self._write_label(label)
+            except RecoveryError as exc:
+                self.message, self.level = str(exc), "bad"
+        if self.phase == "resuming" and self.resume_at is not None and now >= self.resume_at:
             with self._lock:
                 self.phase, self.resume_at = "idle", None
             try:
@@ -360,6 +380,9 @@ class Recovery:
             "message": self.message, "level": self.level,
             "resume_in": max(0.0, self.resume_at - now) if self.phase in ("saving", "resuming") and self.resume_at is not None else None,
             "problems": self.problems() if self.active and self.phase in ("idle", "policy", "aborted") else [],
-            "settle_s": self.settle_s, "failure": self.failure, "failures": [{"key": k, "label": t} for k, t in FAILURES],
+            "settle_s": self.settle_s, "failures": [{"key": k, "label": t} for k, t in FAILURES],
+            # the label buttons: after the logger's stop, for the demo being saved (pending) or the last saved one
+            "label": dict(self.pending_label) if self.pending_label is not None else (self.last_demo or {}).get("label"),
+            "label_for": "pending" if self.phase in ("operator", "saving") else (self.last_demo or {}).get("file"),
             "takeover": self.takeover, "last_demo": self.last_demo, "min_free_gb": MIN_FREE_GB, "resume_s": self.resume_s,
         }

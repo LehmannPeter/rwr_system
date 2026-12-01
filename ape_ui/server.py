@@ -1089,7 +1089,7 @@ class Operate:
         # where the arm goes after "Stop recording and pause": off | center | start | drop_<colour> | drop_label
         # (drop_label: the drop pose of the demo's Cube colour label, sent by the page with the stop)
         self.after_stop = "off"
-        self.stop_tail = False    # "Keep recording after Stop": the logger stops tail_len seconds after the press
+        self.stop_tail = True     # "Keep recording after Stop" (on by default since 2026-12-01): the logger stops tail_len s after the press
         self.tail_len = STOP_TAIL_S
         self.stop_at = None       # while a tail runs: (time of the press, time the logger is stopped, colour label)
         self.stop_info = None     # of the stopped demo: when Stop was pressed and how long the logger ran on
@@ -1097,7 +1097,7 @@ class Operate:
             saved = json.loads(SETTINGS_FILE.read_text())
             value = saved.get("after_stop", "off")
             self.after_stop = value if value in AFTER_STOP else "off"
-            self.stop_tail = bool(saved.get("stop_tail", False))
+            self.stop_tail = bool(saved.get("stop_tail", True))
             tail = float(saved.get("stop_tail_s", STOP_TAIL_S))
             self.tail_len = tail if 0.5 <= tail <= 10.0 else STOP_TAIL_S
         except Exception:
@@ -1967,7 +1967,8 @@ def recovery_watch():
 
 @app.post("/api/recovery/{action}")
 async def recovery_control(action: str, request: Request):
-    """Teleop recovery mode: takeover {labels}, cancel_resume, settle {value}, resume_s {value}, failure {label, provoked, apply_to_last}."""
+    """Teleop recovery mode: takeover {labels}, cancel_resume, settle {value}, resume_s {value}, label {label, provoked} (failure label of
+    the recovery demo just recorded, or a correction of the last saved one)."""
     try:
         body = await request.json()
     except Exception:
@@ -1977,7 +1978,7 @@ async def recovery_control(action: str, request: Request):
         "cancel_resume": recovery.cancel_resume,
         "settle": lambda: recovery.set_settle(body.get("value")),
         "resume_s": lambda: recovery.set_resume_s(body.get("value")),
-        "failure": lambda: recovery.set_failure(str(body.get("label") or ""), bool(body.get("provoked")), bool(body.get("apply_to_last"))),
+        "label": lambda: recovery.set_label(str(body.get("label") or ""), bool(body.get("provoked"))),
     }
     if action not in actions:
         raise HTTPException(404)
@@ -2654,12 +2655,32 @@ async def franka_standard():
             "note": "Set: " + ", ".join(done) + ". Release the stop button and press Restart controller."}
 
 
+def cue_state():
+    """What the page's sound cues follow, 10 times per second (with the live data):
+    teleop      the glove drives the arm or the hand (teleop or hand-only teleop, also a recovery take-over); never while a
+                policy drives or during a smooth move to a pose
+    rec         the recording state (recording -> anything else: the logger has stopped)
+    tail        Stop was pressed and the tail is being recorded
+    restart_in  seconds until the policy restarts (recovery mode), only once that time is fixed (after the save)"""
+    try:
+        tele = bool(monitor and (monitor.teleop_running or monitor.hand_following))
+        if inference.running:   # the policy's commands look like teleop: only a take-over counts
+            tele = tele and recovery.active and recovery.phase == "operator"
+        restart_in, key = None, None
+        if recovery.active and recovery.phase == "resuming" and recovery.resume_at is not None:
+            restart_in, key = max(0.0, recovery.resume_at - time.time()), round(recovery.resume_at, 2)
+        return {"teleop": tele, "rec": operate.rec, "tail": bool(operate.stop_at) and operate.rec == "recording",
+                "restart_in": restart_in, "restart_key": key}
+    except Exception:
+        return None
+
+
 @app.get("/api/live")
 async def live_stream(request: Request):
     """Live arm and hand values for the data panels, 10 times per second."""
     async def gen():
         while not await request.is_disconnected():
-            yield "data: " + json.dumps(monitor.live() if monitor else {}) + "\n\n"
+            yield "data: " + json.dumps({**(monitor.live() if monitor else {}), "cues": cue_state()}) + "\n\n"
             await asyncio.sleep(0.1)
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

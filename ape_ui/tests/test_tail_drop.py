@@ -96,6 +96,7 @@ def wait_for(pred, seconds=5.0):
 def test_default_tail_is_one_action_chunk(S):
     # 2.0 s = T_target 20 at 10 Hz: the tail is only ever action targets, never a training observation
     assert S.STOP_TAIL_S == 2.0 and S.operate.tail_len == 2.0 and S.operate.info()["tail_len"] == 2.0
+    assert S.operate.stop_tail is True and S.operate.info()["stop_tail"] is True   # on by default (2026-12-01), still switchable
 
 
 def test_settings_are_kept(S):
@@ -124,6 +125,7 @@ def call_bracketed(fn, *a, **k):
 
 def test_stop_without_tail_is_immediate(S):
     fresh(S)
+    S.operate.set_stop_tail(False)
     S.operate.rec_start(); time.sleep(0.2)
     note, t0, t1 = call_bracketed(S.operate.rec_stop, colour="red")
     assert note == "" and S.operate.rec == "review"

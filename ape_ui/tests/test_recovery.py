@@ -66,6 +66,7 @@ def fake_monitor(S):
                 S.threading.Thread = real
             self.calls, self.fail, self.unready = [], set(), set()   # fail: the service answers "no"; unready: it is not up
             self.save_delay = 0.0                                     # how long the logger's save takes
+            self.teleop_cmd = False                                   # the teleop node sends arm targets (resumed)
             self.policy = FakePolicy()
             self.arm_pos = [0.45, 0.0, 0.40]
 
@@ -82,6 +83,10 @@ def fake_monitor(S):
 
         def call(self, key, data=None, timeout=5.0):
             self.calls.append((key, data, time.time()))
+            if key == "resume" and key not in self.fail:
+                self.teleop_cmd = True
+            elif key == "pause":
+                self.teleop_cmd = False
             if key == "rec_save":
                 time.sleep(self.save_delay)
                 (S.RAW / S.operate.dataset / "20261130_230000.h5").write_bytes(b"h5")
@@ -99,7 +104,7 @@ def fake_monitor(S):
 
         @property
         def commands_flowing(self):
-            return self.policy.commanding()
+            return self.policy.commanding() or self.teleop_cmd
 
         def info(self):
             return {**super().info(), "robot": {"mode": "ready"}}
@@ -121,7 +126,7 @@ def R(S, monkeypatch):
     monkeypatch.setattr(S.inference, "node_ready", lambda: True)
     m = S.monitor
     m.calls.clear(); m.fail.clear(); m.unready.clear()
-    m.save_delay = 0.0
+    m.save_delay, m.teleop_cmd = 0.0, False
     m.policy = FakePolicy()
     m.stamps["glove"] = [time.time()]
     monkeypatch.setattr(m, "stamps", {**m.stamps, "glove": [time.time() + 3600]})   # always fresh
@@ -159,7 +164,6 @@ def test_mode_switches_the_tail_on(S, R):
 
 
 def test_full_cycle(S, R, monkeypatch):
-    R.set_failure("dropped_cube", provoked=True)
     started = []
     monkeypatch.setattr(S, "policy_command", lambda action, override=False: (started.append(action), S.monitor.policy_command(action), "")[2])
     R.watch()
@@ -176,14 +180,16 @@ def test_full_cycle(S, R, monkeypatch):
     tk = R.takeover
     assert tk["eval_run"] == "20261130-225900" and tk["policy_was_running"] is True and tk["teleop_after_s"] < 1.0
     assert S.operate.rec == "recording"
-    # the operator stops: tail, then the logger stops; no after-stop move, fingers stay powered
+    # the operator stops: tail (the label buttons show; a label chosen now goes in with the save), then the logger stops;
+    # no after-stop move, fingers stay powered
     S.operate.rec_stop()
+    assert "written when the demo is saved" in R.set_label("dropped_cube", provoked=True)
     assert run_watch(S, lambda: R.phase in ("saving", "resuming"), 5)
     assert not [k for k in m.keys() if k.startswith("move2")]
     assert ("hand_torque", False) not in [(c[0], c[1]) for c in m.calls[i_resume:]]
     assert run_watch(S, lambda: R.phase == "resuming", 5)
     info = R.info()
-    assert info["resume_in"] is not None and 0 <= info["resume_in"] <= 0.4 and "starts again" in info["message"]
+    assert info["resume_in"] is not None and 0.5 < info["resume_in"] <= 1.0 and "starts again" in info["message"]   # 0.4 s countdown, but 1 s after the save
     reg = S.registered[-1]
     assert reg["columns"] == {"source": "policy_recovery", "policy": f"{RUN}/checkpoint_300", "eval_run": "20261130-225900",
                               "failure": "dropped_cube;provoked"}
@@ -192,6 +198,7 @@ def test_full_cycle(S, R, monkeypatch):
     assert meta["recovery"]["eval_run"] == "20261130-225900" and meta["recovery"]["failure"] == {"label": "dropped_cube", "provoked": True}
     assert meta["recovery"]["policy"] == f"{RUN}/checkpoint_300" and meta["stop"]["tail_s"] >= 0.3
     assert R.last_demo["file"] == "20261130_230000.h5" and R.pending_links[0][0] == "20261130-225900"
+    assert R.info()["label"] == {"label": "dropped_cube", "provoked": True} and R.info()["label_for"] == "20261130_230000.h5"
     # after the countdown the policy starts again
     assert run_watch(S, lambda: R.phase == "policy", 3)
     assert started == ["start"] and S.inference.policy_on
@@ -209,21 +216,21 @@ def _restart_times(S, R, monkeypatch, resume_s, save_s):
 
 
 def test_countdown_runs_during_the_save(S, R, monkeypatch):
-    # countdown 1.0 s, save 0.8 s: in parallel the policy starts about 1.0 s after the logger stopped, not 1.8 s
-    stop, saved, start = _restart_times(S, R, monkeypatch, 1.0, 0.8)
-    assert start >= stop + 1.0 - 0.02 and start >= saved      # never before the countdown, never before the save
-    assert start - stop < 1.6                                    # not one after the other (that would be >= 1.8 s)
+    # countdown 2.0 s, save 0.8 s: in parallel the policy starts about 2.0 s after the logger stopped, not 2.8 s
+    stop, saved, start = _restart_times(S, R, monkeypatch, 2.0, 0.8)
+    assert start >= stop + 2.0 - 0.02 and start >= saved + 1.0 - 0.02   # never before the countdown, never < 1 s after the save
+    assert start - stop < 2.6                                    # not one after the other (that would be >= 2.8 s)
 
 
 def test_a_long_save_ends_the_wait(S, R, monkeypatch):
-    # countdown 0.5 s, save 1.2 s: the countdown is over when the save ends, so the policy starts at once
+    # countdown 0.5 s, save 1.2 s: the countdown is over when the save ends, so the policy starts after the 1 s warning
     stop, saved, start = _restart_times(S, R, monkeypatch, 0.5, 1.2)
-    assert start >= saved and start - saved < 0.4               # not a second countdown after the save (>= 0.5 s)
+    assert 1.0 - 0.02 <= start - saved < 1.4                     # not a second countdown, only the warning second
 
 
-def test_zero_countdown_starts_when_saved(S, R, monkeypatch):
+def test_zero_countdown_starts_one_second_after_the_save(S, R, monkeypatch):
     stop, saved, start = _restart_times(S, R, monkeypatch, 0.0, 0.3)
-    assert start >= saved and start - saved < 0.4
+    assert 1.0 - 0.02 <= start - saved < 1.4
 
 
 def test_countdown_shown_during_the_save(S, R, monkeypatch):
@@ -234,7 +241,7 @@ def test_countdown_shown_during_the_save(S, R, monkeypatch):
     info = R.info()
     assert info["phase"] == "saving" and info["resume_in"] is not None and 1.0 < info["resume_in"] <= 2.0
     assert run_watch(S, lambda: R.phase == "resuming", 5)
-    assert 0 < R.info()["resume_in"] < 1.2
+    assert 0 < R.info()["resume_in"] <= 1.05
 
 
 def test_cancel_during_the_save(S, R, monkeypatch):
@@ -354,29 +361,151 @@ def test_launch_stops_during_takeover(S, R, monkeypatch):
     S.operate.rec = "idle"
 
 
-def test_failure_label_sticky_and_corrected_on_the_last_demo(S, R):
-    R.set_failure("stuck")
-    assert json.loads(Path(os.environ["APE_SETTINGS_FILE"]).read_text())["recovery"]["failure"] == {"label": "stuck", "provoked": False}
-    with pytest.raises(S.recovery_mode.RecoveryError, match="No recovery demo"):
-        R.set_failure("collision", apply_to_last=True)
+def _record_labels(S, monkeypatch):
+    written = []
+    monkeypatch.setattr(S.station, "set_field", lambda session, stem, col, value: written.append(("manifest", stem, col, value)) or "")
+    monkeypatch.setattr(S.station, "update_meta", lambda session, stem, path, value: written.append(("meta", stem, path, value)))
+    return written
+
+
+def test_no_label_saves_without_one(S, R, monkeypatch):
+    written = _record_labels(S, monkeypatch)
+    monkeypatch.setattr(S, "policy_command", lambda action, override=False: "")
+    R.watch(); R.take_over(); S.operate.rec_stop()
+    assert run_watch(S, lambda: R.phase == "resuming", 5)
+    assert S.registered[-1]["columns"]["failure"] == "" and written == []
+    assert R.info()["label"] == {"label": "", "provoked": False}
+
+
+def test_label_chosen_during_the_save_is_written_after_it(S, R, monkeypatch):
+    written = _record_labels(S, monkeypatch)
+    monkeypatch.setattr(S, "policy_command", lambda action, override=False: "")
+    S.monitor.save_delay = 0.8
+    R.watch(); R.take_over(); S.operate.rec_stop()
+    assert run_watch(S, lambda: R.phase == "saving", 5)
+    assert R.info()["label_for"] == "pending"
+    R.set_label("two_cubes_grasped", provoked=True)
+    assert written == [] and S.registered == []                  # nothing to write into yet
+    assert run_watch(S, lambda: R.phase == "resuming" and written, 5)
+    assert S.registered[-1]["columns"]["failure"] == ""          # saved without the label ...
+    assert written == [("manifest", "20261130_230000", "failure", "two_cubes_grasped;provoked"),
+                       ("meta", "20261130_230000", ("recovery", "failure"), {"label": "two_cubes_grasped", "provoked": True})]   # ... then written
+    # a correction of the last demo afterwards (until the next take-over)
+    R.set_label("collision")
+    assert written[-2][3] == "collision" and R.info()["label"] == {"label": "collision", "provoked": False}
     with pytest.raises(S.recovery_mode.RecoveryError, match="Unknown"):
-        R.set_failure("exploded")
-    # a saved recovery demo, as rwr_data.py scan and write_meta left it
+        R.set_label("exploded")
+
+
+def test_label_is_dropped_when_the_save_fails(S, R, monkeypatch):
+    written = _record_labels(S, monkeypatch)
+    monkeypatch.setattr(S, "policy_command", lambda action, override=False: "")
+    R.last_demo = {"session": SES, "file": "20261130_220000.h5", "eval_run": None, "failure": "", "label": {"label": "", "provoked": False}}
+    S.monitor.fail.add("rec_save")
+    R.watch(); R.take_over(); S.operate.rec_stop()
+    assert run_watch(S, lambda: R.phase == "saving", 5)
+    R.set_label("stuck")
+    assert run_watch(S, lambda: R.phase == "idle", 5)
+    for _ in range(3):
+        R.watch()
+    assert written == [] and "not saved" in R.message            # the older demo did not get it
+
+
+def test_label_correction_writes_manifest_and_meta(S, R):
+    with pytest.raises(S.recovery_mode.RecoveryError, match="No recovery demo"):
+        R.set_label("collision")
     stem = "20261130_230000"
     man = S.DATA / "manifest.csv"
     cols = ["session", "file", "colour", "keep", "notes", "tail_s", "source", "policy", "eval_run", "failure"]
     with open(man, "w", newline="") as f:
         w = csv.DictWriter(f, cols); w.writeheader()
-        w.writerow({"session": SES, "file": stem + ".h5", "colour": "red", "keep": "keep", "source": "policy_recovery", "failure": "stuck"})
-    (S.RAW / SES / (stem + ".meta.json")).write_text(json.dumps({"recovery": {"failure": {"label": "stuck", "provoked": False}}}))
-    R.last_demo = {"session": SES, "file": stem + ".h5", "eval_run": None, "failure": "stuck"}
-    note = R.set_failure("two_cubes_grasped", provoked=True, apply_to_last=True)
+        w.writerow({"session": SES, "file": stem + ".h5", "colour": "red", "keep": "keep", "source": "policy_recovery", "failure": ""})
+    (S.RAW / SES / (stem + ".meta.json")).write_text(json.dumps({"recovery": {"failure": None}}))
+    R.last_demo = {"session": SES, "file": stem + ".h5", "eval_run": None, "failure": "", "label": {"label": "", "provoked": False}}
+    note = R.set_label("two_cubes_grasped", provoked=True)
     assert "two_cubes_grasped;provoked" in note
     row = list(csv.DictReader(open(man)))[0]
     assert row["failure"] == "two_cubes_grasped;provoked" and row["colour"] == "red" and row["source"] == "policy_recovery"
     meta = json.loads((S.RAW / SES / (stem + ".meta.json")).read_text())
     assert meta["recovery"]["failure"] == {"label": "two_cubes_grasped", "provoked": True}
     man.unlink()
+
+
+def test_cue_state_follows_who_drives(S, R, monkeypatch):
+    """What the page's sounds follow: teleop only when the glove drives; the restart time only once it is fixed."""
+    monkeypatch.setattr(S, "policy_command", lambda action, override=False: "")
+    R.watch()
+    c = S.cue_state()
+    assert c["teleop"] is False and c["rec"] == "idle" and c["restart_in"] is None   # the policy's commands are not teleop
+    R.take_over()
+    assert S.cue_state()["teleop"] is True and S.cue_state()["rec"] == "recording"
+    S.operate.tail_len = 1.0
+    S.operate.rec_stop()
+    assert S.cue_state()["tail"] is True and S.cue_state()["teleop"] is True           # teleop goes on during the tail
+    assert run_watch(S, lambda: R.phase in ("saving", "resuming"), 5)
+    c = S.cue_state()
+    assert c["teleop"] is False and c["rec"] != "recording" and c["tail"] is False
+    assert run_watch(S, lambda: R.phase == "resuming", 5)
+    c = S.cue_state()
+    assert c["restart_in"] is not None and 0 < c["restart_in"] <= 1.0 and c["restart_key"]
+
+
+def test_cue_state_without_a_policy(S, monkeypatch):
+    monkeypatch.setattr(type(S.inference), "running", property(lambda self: False))
+    S.monitor.policy = FakePolicy()
+    S.monitor.teleop_cmd = False
+    assert S.cue_state()["teleop"] is False
+    S.monitor.teleop_cmd = True                                    # normal data collection: teleop runs
+    assert S.cue_state()["teleop"] is True
+    S.monitor.move_until = time.time() + 5                          # a smooth move to a pose is not teleop
+    assert S.cue_state()["teleop"] is False
+    S.monitor.move_until, S.monitor.teleop_cmd = 0.0, False
+
+
+def test_no_key_takes_over():
+    """Take over is a button only (2026-12-01): no keydown handler may reach it."""
+    import re
+    html = (HERE.parent / "static" / "index.html").read_text()
+    handlers = [m.start() for m in re.finditer(r"addEventListener\('keydown'", html)]
+    assert handlers
+    for at in handlers:
+        body = html[at:html.index("\n});", at)]
+        assert "rcTakeOver" not in body and "takeover" not in body.lower() and "'t'" not in body
+    assert "Take over (T)" not in html
+
+
+SOUND_CASES = [
+    # (sequence of cue states, sounds expected)
+    ("teleop starts and stops (no recording)",
+     [dict(teleop=False, rec="idle"), dict(teleop=True, rec="idle"), dict(teleop=True, rec="idle"),
+      dict(teleop=False, rec="idle"), dict(teleop=False, rec="idle")], ["rise", "fall"]),
+    ("one flickering sample is silent",
+     [dict(teleop=False, rec="idle"), dict(teleop=True, rec="idle"), dict(teleop=False, rec="idle"), dict(teleop=False, rec="idle")], []),
+    ("demo with a tail",
+     [dict(teleop=True, rec="idle"), dict(teleop=True, rec="recording"), dict(teleop=True, rec="recording", tail=True),
+      dict(teleop=False, rec="review"), dict(teleop=False, rec="review")], ["short", "double", "fall"]),
+    ("demo stopped at once",
+     [dict(teleop=True, rec="recording"), dict(teleop=False, rec="review"), dict(teleop=False, rec="review")], ["double", "fall"]),
+    ("policy restart warning, once per restart",
+     [dict(restart_in=2.0, restart_key=5.0), dict(restart_in=1.4, restart_key=5.0), dict(restart_in=0.95, restart_key=5.0),
+      dict(restart_in=0.5, restart_key=5.0), dict(restart_in=0.9, restart_key=9.0)], ["warn", "warn"]),
+]
+
+
+@pytest.mark.parametrize("name,seq,want", SOUND_CASES, ids=[c[0] for c in SOUND_CASES])
+def test_page_sound_cues(name, seq, want):
+    """The page's cueCheck (static/index.html) in QuickJS, with play() recording the sounds."""
+    quickjs = pytest.importorskip("quickjs")
+    import re
+    html = (HERE.parent / "static" / "index.html").read_text()
+    js = [x for x in re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, re.S) if x.strip()][-1]
+    fn = js[js.index("let CUE = null;"):js.index("(function liveStream()")]
+    ctx = quickjs.Context()
+    ctx.eval("var PLAYED = []; function play(n) { PLAYED.push(n); }\n" + fn)
+    for c in seq:
+        full = {"teleop": False, "rec": "idle", "tail": False, "restart_in": None, "restart_key": None, **c}
+        ctx.eval(f"cueCheck({json.dumps(full)})")
+    assert json.loads(ctx.eval("JSON.stringify(PLAYED)")) == want
 
 
 def test_interrupted_run_gets_the_demo_name(S, R, monkeypatch):
@@ -400,7 +529,7 @@ def test_http(S, R):
     st = c.get("/api/status").json()
     assert "recovery" in st["features"] and st["recovery"]["active"] and st["recovery"]["phase"] in ("idle", "policy")
     assert [f["key"] for f in st["recovery"]["failures"]][-3:] == ["two_cubes_grasped", "collision", "other"]
-    assert c.post("/api/recovery/failure", json={"label": "nope"}).status_code == 409
+    assert c.post("/api/recovery/label", json={"label": "nope"}).status_code == 409
     assert c.post("/api/recovery/settle", json={"value": 0.1}).json()["recovery"]["settle_s"] == 0.1
     c.post("/api/recovery/settle", json={"value": 0})
     assert c.post("/api/recovery/resume_s", json={"value": 1.5}).json()["recovery"]["resume_s"] == 1.5

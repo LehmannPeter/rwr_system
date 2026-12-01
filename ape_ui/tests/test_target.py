@@ -147,6 +147,7 @@ def S():
     sys.argv = ["server.py"]
     import server
     server.operate.dataset = "syn_test"
+    server.operate.stop_tail = False   # tail on by default since 2026-12-01; these tests stop and save at once
     server.bg.wake = lambda: None
     server.bg.suspend_now = lambda: None
     server.station.register = lambda session, labels, **kw: ""
