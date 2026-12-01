@@ -91,7 +91,7 @@ DROP_POS = {c: (x, y, z + DROP_RAISE_M) for c, (x, y, z) in
             {"red": (0.669, 0.039, 0.301), "blue": (0.441, 0.236, 0.262), "yellow": (0.496, -0.180, 0.274)}.items()}
 # Mean heading of the hand at those releases (deg about the vertical axis from world x, + = anticlockwise from above);
 # the hand stays horizontal (palm down). Must match the teleop node's drop_<colour>_yaw_deg.
-DROP_YAW_DEG = {"red": 5.4, "blue": 53.1, "yellow": -16.9}
+DROP_YAW_DEG = {"red": 0.0, "blue": 53.1, "yellow": -16.9}   # red: measured +5.4, set to 0 (user, 2026-12-01)
 AFTER_STOP = ("off", "center", "start", "drop_red", "drop_blue", "drop_yellow", "drop_label")
 # "Keep recording after Stop": the logger stops this long after the press. 2.0 s = one action chunk (rwr_il T_target 20 at 10 Hz):
 # an episode's last 20 frames are never training observations, so the tail is only the targets of the last moves before

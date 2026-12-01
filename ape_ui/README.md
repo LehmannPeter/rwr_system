@@ -139,7 +139,7 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      position at the release, arena pose a0 demos of s02–s20 (red 589, blue 374, yellow 352
      releases), at that height (no raise: it was 4 cm higher until 2026-12-01). The hand is
      horizontal (palm down) and turned about the vertical axis to the operators' mean heading at
-     the release: red +5.4°, blue +53.1°, yellow −16.9° from the world x axis (circular mean of
+     the release: red 0° (measured +5.4°, set to 0), blue +53.1°, yellow −16.9° from the world x axis (circular mean of
      the hand's forward axis on the floor; spread sd 9°, 16°, 13°). The operators' tilt at the
      release (median 10°, 14°, 39°) is left out on purpose, and the center pose's yaw correction
      does not apply. Teleop node parameters `drop_<colour>_position`, `drop_<colour>_yaw_deg` and
