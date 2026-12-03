@@ -36,6 +36,9 @@ sys.path.insert(0, str(LOGGER_DIR))
 sys.path.insert(0, str(HERE))
 from archive_job import record_archive  # noqa: E402
 from encode_archive import is_archived  # noqa: E402
+import live_archive  # noqa: E402
+
+FINALIZE_AFTER_S = 120   # a live archive whose .meta.json did not come (recorded without APE, APE restarted)
 
 NICE = ["nice", "-n", "19"]
 ENCODE_THREADS = 4
@@ -135,6 +138,26 @@ class Background:
         sessions = sorted((d for d in raw.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True)
         return [(d.name, f) for d in sessions for f in sorted(d.glob("*.h5"))]
 
+    def _live_files(self):
+        """Live archives (no raw .h5): (session, <archive>/<stem>.h5), the newest session first. Finalizes those that
+        waited FINALIZE_AFTER_S for their .meta.json and records the archive status of new ones."""
+        archive = self.station.data / "archive"
+        if not archive.is_dir():
+            return []
+        out = []
+        for d in sorted((d for d in archive.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True):
+            raw_dir = self.station.raw / d.name
+            for stem in live_archive.pending_stems(d, older_than=FINALIZE_AFTER_S):
+                live_archive.finalize(d, stem, raw_dir)
+                self._log(f"live archive {d.name}/{stem} finalized without APE (meta.json {'copied' if (raw_dir / (stem + '.meta.json')).is_file() else 'missing'})")
+            for stem in live_archive.live_stems(d):
+                if (raw_dir / f"{stem}.h5").is_file():
+                    continue
+                if "archive" not in self._status(d.name, stem):
+                    record_archive(self.station.archive_status / d.name, d, raw_dir, stem)
+                out.append((d.name, d / f"{stem}.h5"))
+        return out
+
     def _archive_failed(self, session, stem):
         try:
             s = json.loads((self.station.archive_status / session / f"{stem}.json").read_text())
@@ -169,15 +192,16 @@ class Background:
             # A failed check counts only once a transfer sent the demo: a Clear that checked it before it was encoded
             # must not keep it from being copied (s17_2026-11-28 0003). Older checks have no "copied": counted as sent.
             fresh = (not v or v.get("copied") is False) if not tries else tries < COPY_TRIES
+            archived = f.parent.parent.name == "archive" or is_archived(f, self.station.data / "archive" / session)   # live: the archive is the demo
             if fresh and (st.get("archive") or {}).get("ok") and not (st.get("verified") or {}).get("ok") \
-                    and not st.get("cleared") and is_archived(f, self.station.data / "archive" / session):
+                    and not st.get("cleared") and archived:
                 sessions.setdefault(session, []).append(f.stem)
         return next(iter(sessions.items()), None)   # newest session first (files is ordered so)
 
     def next_task(self):
         files = self._raw_files()
         dropped = self.station.discarded()
-        copy = self._to_copy(files, dropped)
+        copy = self._to_copy(files + self._live_files(), dropped)
         if copy:
             return "copy", copy[0], copy[1]
         for session, f in files:

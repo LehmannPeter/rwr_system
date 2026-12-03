@@ -41,6 +41,8 @@ from policy_checks import Policies, PolicyError
 from eval_trials import EvalError, EvalTrials, LiveTracker
 import eval_upload
 from background import Background
+import live_archive   # src/logger, on sys.path through background.py
+from archive_job import record_archive
 from target import Target, TargetError, update_settings
 from placement import Guide, PlacementError
 from place_detect import SIZE as PLACE_SIZE, PlaceDetector, hand_flex
@@ -1594,6 +1596,11 @@ class Operate:
                         if placed is not None:
                             extra["placement"] = placed   # the placement guide: where the cube lay, and the target
                         problem = " ".join(p for p in (problem, station.write_meta(self.dataset, self.last_saved, labels or {}, extra)) if p)
+                    if self.last_saved:
+                        # a live archive is complete once its .meta.json is in it; only then may it be copied
+                        arc, stem = station.data / "archive" / self.dataset, Path(self.last_saved).stem
+                        if live_archive.finalize(arc, stem, RAW / self.dataset) is not None:
+                            record_archive(station.archive_status / self.dataset, arc, RAW / self.dataset, stem)   # listed as archived at once
                     if problem:
                         self.message += " " + problem
                     bg.wake()   # encode it now
@@ -1612,10 +1619,16 @@ class Operate:
         if not self.dataset:
             return []
         folder = RAW / self.dataset
-        if not folder.is_dir():
-            return []
-        out = [{"name": f.name, "gb": round(f.stat().st_size / 1e9, 2)} for f in sorted(folder.glob("*.h5"))]
-        return out
+        out = [{"name": f.name, "gb": round(f.stat().st_size / 1e9, 2)} for f in sorted(folder.glob("*.h5"))] if folder.is_dir() else []
+        # demos recorded with live_archive have no raw .h5, only their archive (pending until finalize)
+        arc = station.data / "archive" / self.dataset
+        known = {f["name"] for f in out}
+        for stem in live_archive.pending_stems(arc) + live_archive.live_stems(arc):
+            if f"{stem}.h5" not in known:
+                size = sum(f.stat().st_size for f in arc.glob(f"{stem}.*") if f.is_file())
+                out.append({"name": f"{stem}.h5", "gb": round(size / 1e9, 2), "live_archive": True})
+                known.add(f"{stem}.h5")
+        return sorted(out, key=lambda f: f["name"])
 
     def info(self):
         files = self.files()
@@ -2090,7 +2103,8 @@ def _logger_saving():
         return "The logger is still saving the last demo. Wait until it says Saved, then stop the launch."
     # A conversion this page did not start or lost track of (APE restarted, a timed-out call): its .h5.part grows.
     now = time.time()
-    for part in RAW.glob("*/*.h5.part"):
+    for part in [*RAW.glob("*/*.h5.part"), *(station.data / "archive").glob("*/.*.partial"),
+                 *(station.data / "archive").glob("*/.*.other.h5")]:   # the last two: a live archive being put together
         try:
             if now - part.stat().st_mtime < LOGGER_PART_FRESH_S:
                 return f"The logger is still writing {part.parent.name}/{part.name}. Wait until it is done, then stop the launch."
@@ -2305,6 +2319,8 @@ async def inference_start(request: Request):
     args = ["launch", "experiments", "run_policy_inference.launch.py", f"policy_ckpt_path:={path}", f"preview:={'true' if preview else 'false'}"]
     if session:   # teleop recovery mode: Rokoko, retargeter, arm teleop and logger too; no images in the inference log
         args += [f"recovery_dataset:={session}", f"storage_base_path:={RAW}", "log_images:=false"]
+        if archive_settings()["live_archive"]:
+            args.append("live_archive:=true")   # take-over demos go straight into the video archive
     arm_init, pose = not preview, None
     if arm_init:   # lets the node's init_arm command bring the arm to the center pose, the one Move to center uses in the Operate card
         pose = operate.center_pose()
@@ -2527,6 +2543,8 @@ async def recording_start(request: Request):
         "launch", "experiments", "record_demonstration.launch.py",
         f"storage_base_path:={RAW}", f"dataset_name:={name}", "enable_keyboard_runner:=false",
     ]
+    if archive_settings()["live_archive"]:
+        args.append("live_archive:=true")   # the cameras are encoded while recording; no raw .h5 (live_archive.py)
     if not body.get("hand", True):
         args.append("enable_hand_controller:=false")
     recording.hand, recording.mode = bool(body.get("hand", True)), "full"

@@ -122,7 +122,9 @@ def launch_setup(context, *args, **kwargs):
             {
             "topics_and_types_path": LaunchConfiguration("logger_config"),
             "storage_base_path": LaunchConfiguration("storage_base_path"),
-            "data_name": LaunchConfiguration("dataset_name")
+            "data_name": LaunchConfiguration("dataset_name"),
+            # true: cameras encoded into <data>/archive/<session>/ while recording, no raw .h5 (src/logger/live_archive.py)
+            "live_archive": ParameterValue(LaunchConfiguration("live_archive"), value_type=bool),
             }
         ],
     )
@@ -169,6 +171,7 @@ def generate_launch_description():
         "zed_config": "",
         "logger_config": os.path.join(share, "cfgs", "logger", "datacollection_right.yaml"),
         "storage_base_path": "tmp",
+        "live_archive": "false",
         "dataset_name": "cube_sorting",
         "enable_hand_controller": "true",
         "enable_keyboard_runner": "true",
