@@ -86,6 +86,7 @@ def launch_setup(context, *args, **kwargs):
                 "enable_keyboard_runner": "false",    # APE drives the services
                 "dataset_name": recovery_dataset,
                 "storage_base_path": LaunchConfiguration("storage_base_path").perform(context),
+                "live_archive": LaunchConfiguration("live_archive").perform(context),
             }.items(),
         ))
 
@@ -156,9 +157,17 @@ def generate_launch_description():
         description="false: the inference node's log keeps actions and states but not the camera images.",
     )
 
+    live_archive_arg = DeclareLaunchArgument(
+        "live_archive",
+        default_value="false",
+        choices=["true", "false"],
+        description="Recovery mode: the logger encodes the cameras into the video archive while recording (no raw .h5).",
+    )
+
     # Return the LaunchDescription with all the launch arguments and nodes
     return LaunchDescription([
         recovery_dataset_arg,
+        live_archive_arg,
         storage_base_path_arg,
         log_images_arg,
         policy_ckpt_arg,

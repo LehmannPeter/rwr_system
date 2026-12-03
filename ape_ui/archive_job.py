@@ -194,7 +194,20 @@ class Job:
         return out
 
     # -- steps ------------------------------------------------------------------------------
+    def finalize_live(self):
+        """Live archives (src/logger/live_archive.py) still waiting for their .meta.json: complete them when it is there
+        or after two minutes, so a transfer can send them; and record their archive status."""
+        sys.path.insert(0, str(LOGGER_DIR))
+        import live_archive
+        for stem in live_archive.pending_stems(self.archive):
+            if (self.raw / f"{stem}.meta.json").is_file() or stem in live_archive.pending_stems(self.archive, older_than=120):
+                live_archive.finalize(self.archive, stem, self.raw)
+                print(f"{stem}: live archive finalized", flush=True)
+        for stem in live_archive.live_stems(self.archive):
+            record_archive(self.status_dir, self.archive, self.raw, stem)
+
     def encode(self):
+        self.finalize_live()
         if not self.raw.is_dir():
             print("No raw folder: nothing to encode.", flush=True)
             return 0
@@ -220,6 +233,7 @@ class Job:
         return code
 
     def transfer(self):
+        self.finalize_live()   # also with --no-encode (APE's background copy)
         code = 0
         dropped = sorted(self.discarded())
         if dropped:

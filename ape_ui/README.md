@@ -753,3 +753,25 @@ and never synchronizes on this PC (`archive_transfer_processed` is no longer rea
 `archive_require_hf_backup: true`, so a demo is only deleted once its archive is on the Training machine and on
 Hugging Face. Test checklist for the switch: `TEST_VIDEO_ARCHIVE.md`, section 9.
 
+### Live archive (`live_archive: true`, off by default; since 2026-12-03)
+
+Without it a demo is recorded uncompressed (two cameras at 30 fps: about 5.6 GB per minute), saved as a raw `.h5` of
+the same size (so a recording needs about 11 GB free per minute until it is saved), and encoded afterwards. With
+`"live_archive": true` in `static/local/station.json` (or `APE_LIVE_ARCHIVE=1`), read when a recording or recovery
+launch starts, the logger encodes each camera while it records, with the archive's own settings
+(`src/logger/live_archive.py`), and writes only the archive: about 80 MB per minute, no raw `.h5`, a save of a few
+seconds. The Training machine cannot tell such an archive from one encoded from a raw file (same layout, timestamps
+and quality; `tests/offline/test_live_archive.py`); its `.archive.json` has `"live": true` and no `source_bytes`.
+
+- The logger writes the archive with `<demo>.archive.pending.json`. APE copies the demo's `.meta.json` in right after
+  the save and writes `<demo>.archive.json` (then the background copies it as usual). A live archive recorded
+  without APE is completed by the background or `archive_job.py` after 2 minutes, without `.meta.json`.
+- Registering needs an rwr_il whose `rwr_data.py scan` knows live archives (branch `live-archive`, 2026-12-03).
+- There are no raw frames: the check after the save decodes each video completely (frame count) but compares only
+  24 frames per camera with the originals. *Check* (raw inspection) does not run for these demos; *View* plays the
+  archive.
+- An encoder that falls behind drops frames instead of slowing the recording (`frames_dropped` in `.archive.json`,
+  a warning in the logger's log). Measured on the Robot PC: the archive settings need about 4 CPU cores for both
+  cameras live (4x faster than real time).
+- *Clear* has nothing to delete for these demos (the archive stays on this PC, as for every cleared demo).
+

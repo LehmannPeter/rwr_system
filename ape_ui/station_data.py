@@ -41,13 +41,15 @@ def archive_settings():
     {"archive_host": "<ssh alias>", "archive_data_root": "~/rwr_task2/data",
      "archive_remote_rsync": "~/.local/rsync/rsync",
      "archive_require_hf_backup": true, "archive_after_transfer": "~/rwr_task2/after_transfer.sh",
-     "archive_copy_each_demo": true}
+     "archive_copy_each_demo": true, "live_archive": false}
     or with $APE_ARCHIVE_HOST, $APE_ARCHIVE_DATA_ROOT, $APE_REMOTE_RSYNC, $APE_ARCHIVE_TRANSFER_PROCESSED,
     $APE_ARCHIVE_REQUIRE_HF_BACKUP (0/1), $APE_ARCHIVE_AFTER_TRANSFER, $APE_ARCHIVE_COPY_EACH_DEMO (0/1),
     $APE_ARCHIVE_SSH (remote shell, rarely needed).
     archive_after_transfer is empty by default (off): nothing is started on the Training machine.
     archive_copy_each_demo (default on): the background worker copies each demo as soon as it is encoded.
-    archive_transfer_processed is still read but no longer used: since 2026-11-26 APE transfers the archive only."""
+    archive_transfer_processed is still read but no longer used: since 2026-11-26 APE transfers the archive only.
+    live_archive (default off, $APE_LIVE_ARCHIVE): the logger encodes the cameras into the archive while it records
+    (src/logger/live_archive.py) and writes no raw .h5; read when a recording or recovery launch is started."""
     try:
         cfg = json.loads(STATION_FILE.read_text())
     except Exception:
@@ -65,7 +67,8 @@ def archive_settings():
             "after_transfer": pick("APE_ARCHIVE_AFTER_TRANSFER", "archive_after_transfer"),
             "transfer_processed": flag("APE_ARCHIVE_TRANSFER_PROCESSED", "archive_transfer_processed"),
             "require_hf_backup": flag("APE_ARCHIVE_REQUIRE_HF_BACKUP", "archive_require_hf_backup"),
-            "copy_each": flag("APE_ARCHIVE_COPY_EACH_DEMO", "archive_copy_each_demo")}
+            "copy_each": flag("APE_ARCHIVE_COPY_EACH_DEMO", "archive_copy_each_demo"),
+            "live_archive": flag("APE_LIVE_ARCHIVE", "live_archive", False)}
 
 
 class DataError(Exception):
