@@ -48,6 +48,29 @@ import h5py
 QUAT_NORM_RANGE = (0.9, 1.1)
 
 
+class ClockOffset:
+    """How far the clock that stamps a topic runs ahead of this PC's clock (seconds; negative = behind), measured
+    from the messages themselves: the median of (header stamp - arrival time) over the last SAMPLES messages.
+    The arm state is stamped by the NUC, whose clock is not synced with this PC's: about 1 ms ahead on 2026-11-25,
+    59 ms on 2026-12-03, when the fixed -0.05 s allowance was exceeded and steps were skipped again. Ages corrected
+    with it are the time since arrival (the network delay drops out), so a stalled publisher still goes stale."""
+    SAMPLES = 150    # about 5 s of arm states (30 per second)
+    MIN_SAMPLES = 5  # no correction before this many messages
+    MAX_S = 1.0      # a larger gap is not corrected: something else is wrong, and the age check should say so
+
+    def __init__(self):
+        from collections import deque
+        self._gaps = deque(maxlen=self.SAMPLES)
+        self.value = 0.0   # what ages are corrected with
+        self.measured = None   # the median, also when it is too large to be used
+
+    def add(self, stamp_s, arrival_s):
+        self._gaps.append(stamp_s - arrival_s)
+        if len(self._gaps) >= self.MIN_SAMPLES:
+            self.measured = float(np.median(self._gaps))
+            self.value = self.measured if abs(self.measured) <= self.MAX_S else 0.0
+
+
 def training_config(ckpt_path):
     """The run's config.yaml (next to the checkpoint or one folder up, as get_policy_from_ckpt finds it), or {}."""
     folder = os.path.dirname(ckpt_path)
@@ -173,6 +196,8 @@ class PolicyPlayerAgent(Node):
         # --- Observation subscribers + latest-value buffers (one per obs key) ---
         self.obs_values = {key: None for key in self.observations_cfg}
         self.obs_stamps = {key: None for key in self.observations_cfg}
+        self.clock_offsets = {key: ClockOffset() for key in self.observations_cfg if self._is_arm_key(key)}   # stamped elsewhere (NUC)
+        self.clock_offset_logged = {}
         self.arm_observation_frames = {}
         self.obs_subs = {}
         for key, topic in self.observations_cfg.items():
@@ -482,10 +507,32 @@ class PolicyPlayerAgent(Node):
                 throttle_duration_sec=2.0,
             )
             return
+        arrival = self.get_clock().now().nanoseconds / 1e9
+        offset = self.clock_offsets[key]
         with self.lock:
+            offset.add(rclpy.time.Time.from_msg(msg.header.stamp).nanoseconds / 1e9, arrival)
             self.obs_values[key] = np.concatenate([position, quaternion])
             self.obs_stamps[key] = msg.header.stamp
             self.arm_observation_frames[key] = frame
+        self.log_clock_offset(key, offset)
+
+    def log_clock_offset(self, key, offset):
+        """Say once, and again when it changes by 10 ms or more, how far the stamping clock is off."""
+        m = offset.measured
+        if m is None or abs(m - self.clock_offset_logged.get(key, 0.0)) < 0.010:
+            return
+        self.clock_offset_logged[key] = m
+        if offset.value != m:
+            self.get_logger().error(f"{key}: its stamps are {m * 1e3:+.0f} ms off this PC's clock; not corrected (more than "
+                                    f"{ClockOffset.MAX_S:.0f} s). Sync the NUC's clock.")
+        else:
+            self.get_logger().info(f"{key}: the stamping clock (NUC) runs {m * 1e3:+.0f} ms against this PC's; ages are corrected for it.")
+
+    def observation_age(self, key, stamp, now):
+        """Age of an observation by this PC's clock, corrected for the stamping clock's offset (arm states)."""
+        age = (now - rclpy.time.Time.from_msg(stamp)).nanoseconds / 1e9
+        offset = self.clock_offsets.get(key)
+        return age + offset.value if offset is not None else age
 
     def hand_obs_callback(self, msg: Float32MultiArray, key: str):
         """Callback to record the current joint state for a hand observation key."""
@@ -559,16 +606,17 @@ class PolicyPlayerAgent(Node):
             if stamp is None:
                 problems.append(f"{key} missing")
                 continue
-            age = (now - rclpy.time.Time.from_msg(stamp)).nanoseconds / 1e9
-            # -0.05 s, not 0: the arm state is stamped by the NUC, whose clock runs about 1 ms ahead of this PC's, so a
-            # fresh qpos_arm often has a slightly negative age. With 0 that caused most "Policy output paused" steps.
+            age = self.observation_age(key, stamp, now)
+            # -0.05 s, not 0: arm-state ages are corrected for the NUC's clock (ClockOffset) and are then the time since
+            # arrival, but a sudden clock step needs a few messages to be measured. Without any allowance a NUC clock
+            # 1 ms ahead caused most "Policy output paused" steps (2026-11-25).
             if not -0.05 <= age <= self.max_observation_age:
                 problems.append(f"{key} age {age:.3f} s")
         return problems
 
     def oldest_observation_age(self, stamp_dict):
         now = self.get_clock().now()
-        ages = [(now - rclpy.time.Time.from_msg(stamp)).nanoseconds / 1e9 for stamp in stamp_dict.values() if stamp is not None]
+        ages = [self.observation_age(key, stamp, now) for key, stamp in stamp_dict.items() if stamp is not None]
         return max(ages, default=0.0)
 
     def publish_timing(self, step_s, stamp_dict, model_ran, published):

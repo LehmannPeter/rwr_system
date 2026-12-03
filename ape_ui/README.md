@@ -308,8 +308,15 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      `signals.h5` are sent once and never overwritten there; `trial.json` and `trials.csv` are
      replaced when they changed here (notes, corrected counts). The column *Uploaded* shows per
      run: *yes*, *changed since* (upload again), *not verified* (a file is missing there or has
-     other content; see the log in card 3) or *no*. Nothing is deleted on either machine. The
-     button is off while a policy runs or another job of card 3 runs.
+     other content; see the log in card 3) or *no*. Nothing is deleted on the Training machine.
+     Since 2026-12-03 the upload **deletes the videos of every verified run from this PC**, with
+     their player copies in `work/eval_previews/` (about 200 MB per run; the disk was full on
+     2026-12-03). It skips a run while APE is still counting placements from its video.
+     `trial.json`, `signals.h5` and `policy_log.h5` stay, so the list, counts and notes still work.
+     Watching a run and recounting it from the video no longer work here, so watch and correct a
+     run before uploading it. The videos are in `<archive_data_root>/eval/` on the Training
+     machine. To keep them, run `eval_upload.py` by hand with `--keep-videos`. The button is off
+     while a policy runs or another job of card 3 runs.
    - **Video settings.** APE encodes the two videos while the run is recorded, with the video
      settings of the demo archive (`DEFAULT_VIDEO_ARGS` in `src/logger/video_archive_common.py`:
      H.264 4:4:4, CRF 12, preset medium), at 10 frames per second. A run has no raw images, so
@@ -507,12 +514,18 @@ e.g. by moving the cube).
   (paused) and the logger (`run_policy_inference.launch.py recovery_dataset:=<session>`, which includes
   `record_demonstration.launch.py` without its cameras, hand controller and keyboard runner). The inference node
   logs no camera images in this mode (`log_images:=false`; actions, states and timing stay), and *Keep recording
-  after Stop* is switched on. A live start needs at least 20 GB of free disk. *Start preview* with the box ticked
+  after Stop* is switched on. A live start needs at least 5 GB of free disk (20 GB until 2026-12-03; a take-over demo is about 0.5 GB raw). *Start preview* with the box ticked
   starts the same launch with the policy in preview and take-over off: to compare *Prediction time* with and
   without the retargeter running on the GPU.
-- **Take over** (Operate card, the big button only: no key, so a stray key press cannot hand the robot to the glove;
-  only while nothing is pending): checks first (glove
-  data, logger idle, robot ready, at least 20 GB free, no unconfirmed station check item); then the policy is
+- **Keys** (since 2026-12-03, at the person's request, so the operator with the gloves on needs no mouse; until then
+  take-over was the big button only, so that no stray key press could hand the robot to the glove): **Space** does
+  what the big button does in this mode except cancelling, so Space takes over while the policy drives and gives
+  control back (*Stop*) while you drive; a second press during the tail stops at once. **Esc** cancels the policy
+  restart. Space never cancels it. Keys work only while the APE tab has the keyboard focus, not in a text or number
+  field, not in preview, and a held key counts once. A refused take-over shows why. Because a stray Space now takes over
+  (the fingers go to the glove pose at once), keep the glove near the robot hand's pose while the policy runs.
+- **Take over** (Operate card, the big button or Space; only while nothing is pending): checks first (glove
+  data, logger idle, robot ready, at least 5 GB free, no unconfirmed station check item); then the policy is
   stopped and its evaluated run ends with `end_reason` `takeover`; APE waits until the policy's arm commands
   have ended (at most 1.5 s), starts the recording, switches the fingers to the glove, waits *Finger settle*
   (card 4, default 0 s) and resumes arm teleop. Arm teleop starts from the arm's measured pose, so the arm does
@@ -521,12 +534,12 @@ e.g. by moving the cube).
 - **Abort**: if a step fails (the policy's commands do not stop, the retargeter or the arm teleop refuses), the
   take-over is broken off: the policy stays stopped, teleop is paused (the arm holds its position), a recording
   that had started is dropped, and the page says why in red. Nothing is recorded.
-- **Stop**: *Stop recording* ends the take-over with the tail (keep moving naturally, do not hold still: it is kept as the targets of the last moves, and still end frames are trimmed away). There is no review: the
+- **Stop**: *Give back* (the big button, or Space) ends the take-over with the tail (keep moving naturally, do not hold still: it is kept as the targets of the last moves, and still end frames are trimmed away). There is no review: the
   demo is saved as it is, labelled `recovery`. The restart countdown (*Restart after* in card 4, default
   3 s, 0 allowed; `recovery.resume_s` in the settings file) starts when the recording stops and runs while the
   demo is saved; the policy starts again when both the save and the countdown are over, and at least 1 s after
   the save, so the warning tone (see *Sound cues*) always comes 1 s before the restart (with 0 s the policy
-  starts 1 s after the save). *Cancel restart* in the Operate card stops it, also during the save (the demo is
+  starts 1 s after the save). *Cancel restart* in the Operate card (or Esc) stops it, also during the save (the demo is
   still saved). No after-stop move in this mode, and the fingers stay powered.
   A bad demo is removed afterwards with *Discard* in the demo list.
 - **Failure label**: from the Stop press on, the Operate card shows large label buttons (missed grasp, dropped

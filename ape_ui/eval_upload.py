@@ -15,7 +15,7 @@ What is sent, and how:
   run shows up as "different on the Training machine";
 - trial.json (notes and corrected counts can change after a run) and trials.csv are replaced there whenever they
   differ: this PC is where runs are corrected, so its copy wins.
-Nothing is deleted on the Training machine, and on this PC only the inference node's full logs (below).
+Nothing is deleted on the Training machine. On this PC: the inference node's full logs and the run's videos (below).
 
 The videos are not compressed again: APE encodes them while the run is recorded, with the video settings of the
 demo archive (eval_trials.VIDEO_ARGS), so there are no raw images to compress, unlike the demos (encode_archive.py).
@@ -34,6 +34,13 @@ policy_log.h5 keep the rest). Logs no evaluated run names (preview starts, start
 touched. An emptied <run>-<ckpt> folder is removed too.
     eval_upload.py --data DATA --log-root WS --policy-logs-only     only write the missing policy_log.h5 files
 
+Deleting the videos (since 2026-12-03, the person's decision, to save disk space here; --keep-videos turns it off):
+after the checksum comparison, the .mp4 files of a run are deleted from this PC when every file of the run is the same
+on the Training machine and APE's automatic count from the video is not still running (trial.json "detection"). The
+player's 4:2:0 copy of the run (<previews>/<run id>/, default <log-root>/work/eval_previews) goes with them.
+trial.json, signals.h5 and policy_log.h5 stay, so APE's list, counts and notes still work; watching and recounting
+the run in APE no longer do (the videos are on the Training machine). The next uploads leave the copies there alone.
+
 Result per run: <DATA>/eval/.upload_status.json (APE shows it in the list of runs; never sent).
 Needs rsync on both machines (3.2.3 or newer for --mkpath), ssh keys without a password prompt (BatchMode), and
 h5py and numpy for policy_log.h5.
@@ -43,6 +50,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,6 +73,8 @@ def command(data, settings, log_root=""):
     cmd = [sys.executable, "-u", str(Path(__file__).resolve()), "--data", str(data), "--dest-root", settings["data_root"]]
     if log_root:
         cmd += ["--log-root", str(log_root)]
+    if log_root:
+        cmd += ["--previews", str(Path(log_root) / "work" / "eval_previews")]   # eval_trials: the player's copies
     for flag, key in (("--host", "host"), ("--rsync-path", "remote_rsync"), ("--ssh", "ssh")):
         if settings.get(key):
             cmd += [flag, settings[key]]
@@ -244,6 +254,32 @@ def delete_inference_log(folder, rel, log_root):
     return source, ""
 
 
+def delete_videos(folder, rel, verified, previews=""):
+    """Delete the videos of the verified run <folder>/<rel> and the player's copy of it (see the module doc).
+    verified: the run's files (relative to `folder`) that the checksum comparison found the same on the Training machine.
+    Returns (deleted file names, bytes, reason they were kept or "")."""
+    d = Path(folder) / rel
+    try:
+        detection = (json.loads((d / "trial.json").read_text()).get("detection") or {}).get("state")
+    except Exception:
+        return [], 0, "trial.json not readable"
+    if detection == "running":
+        return [], 0, "APE is still counting the placements from the video"
+    names, size = [], 0
+    for f in sorted(d.glob("*.mp4")):
+        if f"{rel}/{f.name}" not in verified:
+            continue   # not compared in this upload (e.g. written after the file list was made): keep it
+        size += f.stat().st_size
+        f.unlink()
+        names.append(f.name)
+    if previews:
+        copies = Path(previews).expanduser() / d.name
+        if copies.is_dir():
+            size += sum(f.stat().st_size for f in copies.iterdir() if f.is_file())
+            shutil.rmtree(copies, ignore_errors=True)
+    return names, size, ""
+
+
 class Upload:
     def __init__(self, args):
         self.args = args
@@ -314,6 +350,7 @@ class Upload:
         status.update(dest=self.dest, checked_at=now())
         ok_runs = 0
         deleted, freed = [], 0
+        videos, video_bytes = 0, 0
         for tid, rel in runs.items():
             if bad is None:
                 continue   # could not compare: keep what was known before
@@ -321,12 +358,22 @@ class Upload:
             prev = status.setdefault("runs", {}).get(tid, {})
             entry = {"ok": not problems, "at": now(), "folder": rel, "json_mtime": mtimes[tid],
                      "problems": [f"{p} missing or different on the Training machine" for p in problems]}
-            if prev.get("inference_log_deleted"):
-                entry["inference_log_deleted"] = prev["inference_log_deleted"]
+            for key in ("inference_log_deleted", "videos_deleted"):
+                if prev.get(key):
+                    entry[key] = prev[key]
             ok_runs += not problems
             if problems:
                 print(f"NOT verified: {rel}: " + ", ".join(problems) + " missing or different on the Training machine", flush=True)
-            elif self.args.log_root and not self.args.keep_inference_logs and f"{rel}/{POLICY_LOG}" in files[tid]:
+                status["runs"][tid] = entry
+                continue
+            if not self.args.keep_videos:   # verified: the videos are safe on the Training machine
+                names, size, why = delete_videos(self.eval, rel, set(files[tid]), self.args.previews)
+                if names:
+                    entry["videos_deleted"] = {"files": names, "at": now(), "bytes": size}
+                elif why:
+                    print(f"Videos kept: {rel}: {why}", flush=True)
+                videos += len(names); video_bytes += size   # size alone: only the player's copy was still here
+            if self.args.log_root and not self.args.keep_inference_logs and f"{rel}/{POLICY_LOG}" in files[tid]:
                 size = 0
                 try:
                     name = json.loads((self.eval / rel / "trial.json").read_text()).get("inference_log") or ""
@@ -349,6 +396,9 @@ class Upload:
             if deleted:
                 print(f"Deleted {len(deleted)} full inference log(s) of verified runs from this PC ({freed / 1e9:.1f} GB): "
                       + ", ".join(Path(d).parent.name + "/" + Path(d).name for d in deleted), flush=True)
+            if videos or video_bytes:
+                print(f"Deleted {videos} video(s) of verified runs from this PC ({video_bytes / 1e9:.1f} GB with the player's copies); "
+                      "they are on the Training machine.", flush=True)
             code = code or (0 if ok_runs == len(runs) else 1)
         return code or (1 if old else 0)
 
@@ -368,8 +418,14 @@ def main(argv=None):
                    "each run gets policy_log.h5, the node's log without the images. Empty: no policy_log.h5 is made")
     p.add_argument("--keep-inference-logs", action="store_true",
                    help="do not delete the inference node's full log of a run once the run is verified on the Training machine")
+    p.add_argument("--keep-videos", action="store_true",
+                   help="do not delete a run's videos from this PC once the run is verified on the Training machine")
+    p.add_argument("--previews", default="", help="folder of the player's 4:2:0 copies (eval_trials.py), deleted with the "
+                   "videos; default <log-root>/work/eval_previews")
     p.add_argument("--policy-logs-only", action="store_true", help="write the missing policy_log.h5 files and send nothing")
     args = p.parse_args(argv)
+    if not args.previews and args.log_root:   # an APE started before --previews existed does not pass it
+        args.previews = str(Path(args.log_root).expanduser() / "work" / "eval_previews")
     job = Upload(args)
     if args.policy_logs_only:
         if not args.log_root:

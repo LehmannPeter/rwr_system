@@ -3,7 +3,8 @@
 Checks: new runs are saved in <policy run>/<checkpoint>/<run id>/, old flat runs are moved there, trials.csv names the
 folder, the upload copies and verifies complete runs only, a changed trial.json is sent again, an existing video is
 never overwritten, a file with other content on the Training machine is reported, and each run gets policy_log.h5:
-the inference node's log without the images (needs h5py)."""
+the inference node's log without the images (needs h5py). video_deletion(): the videos and the player's copies of
+verified runs are deleted here, nothing else, and not while the run is not verified or still being counted."""
 import csv, json, os, shutil, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -21,8 +22,9 @@ def old_run(folder, tid, run, ckpt):   # a run as APE saved it before the groupe
     for name in ("oakd_front_view.mp4", "oakd_wrist_view.mp4", "signals.h5"): (d / name).write_bytes(os.urandom(2000))
     (d / "trial.json").write_text(json.dumps({"id": tid, "started": "x", "run": run, "ckpt": ckpt, "events": [], "duration_s": 10.0, "result": {"placed": 0}}, indent=1))
 
-def upload(data, dest):
-    return U.main(["--data", str(data), "--local-dest", str(dest), "--rsync", RSYNC, "--log-root", str(Path(data).parent / "ws")])
+def upload(data, dest, *extra, keep_videos=True):   # the layout checks below need the videos here; video_deletion() tests without
+    return U.main(["--data", str(data), "--local-dest", str(dest), "--rsync", RSYNC, "--log-root", str(Path(data).parent / "ws"),
+                   *(["--keep-videos"] if keep_videos else []), *extra])
 
 def node_log(path, steps=40, chunk=10, every=5):   # as experiments/model_inference_node.py writes it: step_<i>/{actions,observations,dbg}/<key>
     import h5py, numpy as np
@@ -54,13 +56,45 @@ def deletion_guards():   # when the full inference log is kept
     with h5py.File(ws / b, "a") as f: f.create_dataset("step_40/actions/actions_arm", data=np.zeros(7, np.float32))   # the log has a step more
     outside = tmp / "elsewhere.hdf5"; node_log(outside); grouped_run(ev, "Curie_x/best_model/20261125-132000", str(outside))
     stray = ws / "inference_logs/Curie_x-best_model/20261125-125000.hdf5"; node_log(stray)   # a preview start: no run names it
-    check("upload with --keep-inference-logs succeeds", U.main(["--data", str(data), "--local-dest", str(dest), "--rsync", RSYNC, "--log-root", str(ws), "--keep-inference-logs"]) == 0)
+    check("upload with --keep-inference-logs succeeds", U.main(["--data", str(data), "--local-dest", str(dest), "--rsync", RSYNC, "--log-root", str(ws), "--keep-inference-logs", "--keep-videos"]) == 0)
     check("--keep-inference-logs keeps the log", (ws / a).is_file())
     check("upload succeeds", upload(data, dest) == 0)
     check("a verified run's log is deleted", not (ws / a).exists())
     check("a log with another step count than policy_log.h5 is kept", (ws / b).is_file())
     check("a log outside <log-root>/inference_logs is kept", outside.is_file())
     check("a log no run names is kept, and so its folder", stray.is_file())
+    shutil.rmtree(tmp)
+
+def video_deletion():
+    tmp = Path(tempfile.mkdtemp(prefix="ape_eval_vid_")); data, dest, ws = tmp / "data", tmp / "training_machine", tmp / "ws"; ev = data / "eval"
+    a = grouped_run(ev, "Curie_x/best_model/20261203-100000")
+    b = grouped_run(ev, "Curie_x/best_model/20261203-101000")
+    c = grouped_run(ev, "Curie_x/best_model/20261203-102000")
+    t = json.loads((b / "trial.json").read_text()); t["detection"] = {"state": "running"}; (b / "trial.json").write_text(json.dumps(t))
+    copies = ws / "work/eval_previews" / a.name; copies.mkdir(parents=True); (copies / "oakd_front_view.mp4").write_bytes(os.urandom(500))
+    other = ws / "work/eval_previews" / b.name; other.mkdir(parents=True); (other / "oakd_front_view.mp4").write_bytes(os.urandom(500))
+    there = dest / "eval" / c.relative_to(ev) / "oakd_wrist_view.mp4"; there.parent.mkdir(parents=True); there.write_bytes(b"other content")
+    check("--keep-videos keeps the videos", upload(data, dest) == 1 and (a / "oakd_front_view.mp4").is_file())
+    check("upload without --keep-videos runs (one run not verified)", upload(data, dest, keep_videos=False) == 1)
+    check("a verified run's videos are deleted here", not list(a.glob("*.mp4")))
+    check("its trial.json, signals.h5 and policy files stay", (a / "trial.json").is_file() and (a / "signals.h5").is_file())
+    check("its player copies are deleted", not copies.exists())
+    check("the videos are on the Training machine", (dest / "eval" / a.relative_to(ev) / "oakd_front_view.mp4").stat().st_size == 2000)
+    check("a run still being counted keeps its videos and copies", len(list(b.glob("*.mp4"))) == 2 and other.is_dir())
+    check("a run not verified keeps its videos", len(list(c.glob("*.mp4"))) == 2)
+    st = U.read_status(ev)["runs"]
+    check("the status file records the deletion", st[a.name]["videos_deleted"]["files"] == ["oakd_front_view.mp4", "oakd_wrist_view.mp4"]
+          and "videos_deleted" not in st[b.name] and "videos_deleted" not in st[c.name], str(st)[:300])
+    t = json.loads((b / "trial.json").read_text()); t["detection"] = {"state": "done"}; (b / "trial.json").write_text(json.dumps(t))
+    there.unlink()
+    before = (dest / "eval" / a.relative_to(ev) / "oakd_front_view.mp4").stat().st_mtime_ns
+    time.sleep(0.05); t = json.loads((a / "trial.json").read_text()); t["note"] = "after"; (a / "trial.json").write_text(json.dumps(t))
+    check("the next upload succeeds for all three", upload(data, dest, keep_videos=False) == 0)
+    check("then the other two runs' videos are gone too", not list(ev.glob("*/*/*/*.mp4")) and not other.exists())
+    check("the copies on the Training machine are left alone", (dest / "eval" / a.relative_to(ev) / "oakd_front_view.mp4").stat().st_mtime_ns == before
+          and len(list((dest / "eval").glob("*/*/*/*.mp4"))) == 6)
+    check("a note changed after the deletion still arrives", json.loads((dest / "eval" / a.relative_to(ev) / "trial.json").read_text())["note"] == "after")
+    check("the earlier deletion stays in the status file", U.read_status(ev)["runs"][a.name]["videos_deleted"]["files"] == ["oakd_front_view.mp4", "oakd_wrist_view.mp4"])
     shutil.rmtree(tmp)
 
 def main():
@@ -137,6 +171,7 @@ def main():
     check("nothing was deleted here", len(T.trials()) == 4 and (want / "oakd_front_view.mp4").is_file())
     shutil.rmtree(tmp)
     deletion_guards()
+    video_deletion()
     print("\n" + ("ALL PASSED" if not FAILED else f"{len(FAILED)} FAILED: " + "; ".join(FAILED)))
     return 1 if FAILED else 0
 

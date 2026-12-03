@@ -527,7 +527,7 @@ input[type=range] { width: 100%; }
     </div>
     <div class="row" style="margin-top:16px; justify-content:space-between">
       <p class="sub-h" style="margin:0" id="ev-trials-s">Evaluated runs</p>
-      <div class="row"><span class="muted" id="ev-upload-s"></span><button id="ev-upload" title="Copies every evaluated run (videos, signals, trial.json, and policy_log.h5: the actions and debug data from the inference log, without its images) and trials.csv to the Training machine and compares the checksums there. Files that are already there are not sent again. Nothing is deleted.">Upload to the Training machine</button></div>
+      <div class="row"><span class="muted" id="ev-upload-s"></span><button id="ev-upload" title="Copies every evaluated run (videos, signals, trial.json, and policy_log.h5: the actions and debug data from the inference log, without its images) and trials.csv to the Training machine and compares the checksums there. Files that are already there are not sent again. Nothing is deleted there; on this PC the videos of each verified run are deleted (watch and correct a run before uploading it).">Upload to the Training machine</button></div>
     </div>
     <div class="scroll"><table class="t" id="ev-trials"></table></div>
   </section>
@@ -710,6 +710,28 @@ $('op-main').onclick = () => {
   if (!busy) play('tick');   // start pressed: hold still; the rising beep says when the arm follows
   ctl('teleop_start');
 };
+// Teleop recovery mode by keyboard (2026-12-03), so the operator with the gloves on needs no mouse: Space takes over
+// while the policy drives and gives control back while the operator drives (the big button's Take over / Stop); Esc
+// cancels the policy restart. Space never cancels the restart, so a second press during the countdown does nothing.
+function rcTyping(e) {   // keys go to a text field, not to the robot
+  const t = e.target, tag = t && t.tagName;
+  if (tag === 'INPUT') return !['checkbox', 'radio', 'button', 'submit', 'range'].includes((t.type || '').toLowerCase());
+  return tag === 'TEXTAREA' || tag === 'SELECT' || !!(t && t.isContentEditable) || !!(t && t.closest && t.closest('.xterm'));
+}
+const rcKeys = () => !!(RC && RC.active && !RC.preview && OP);
+document.addEventListener('keydown', e => {
+  if (!rcKeys() || e.ctrlKey || e.metaKey || e.altKey || rcTyping(e)) return;
+  if (e.code === 'Space') {
+    e.preventDefault();   // no scrolling, and no click on whatever button or checkbox has the focus
+    if (e.repeat || busy) return;
+    if (RC.phase === 'operator' && OP.rec === 'recording') return ctl('rec_stop', {colour: $('lb-colour').value});
+    if (rcCanTakeOver(RC)) return rcTakeOver();
+    if (['idle', 'policy', 'aborted'].includes(RC.phase)) toast('Take-over not possible now: ' + (RC.problems || []).join('; ') + '.');
+  } else if (e.key === 'Escape' && (RC.phase === 'resuming' || (RC.phase === 'saving' && RC.resume_in != null))) {
+    e.preventDefault(); rcPost('cancel_resume');
+  }
+});
+document.addEventListener('keyup', e => { if (e.code === 'Space' && rcKeys() && !rcTyping(e)) e.preventDefault(); });   // a focused button clicks on keyup
 $('op-rec-only').onclick = () => ctl('teleop_pause');
 $('op-main2').onclick = () => { if (!busy) play('tick'); ctl('teleop_start_rec'); };   // tick now; rising beep after the 1 s finger settle
 $('op-save').onclick = async () => {
@@ -894,20 +916,20 @@ function renderOperate(s) {
   if (rc) {   // teleop recovery mode: who drives the robot decides what the big button does
     const ph = rc.phase;
     o.policyMode = false;
-    if (ph === 'operator' && o.rec === 'recording' && o.stopping_in != null) { state = `Stopping in ${o.stopping_in.toFixed(1)} s`; cls = 'rec'; pillT = 'Recording the tail'; pillC = 'bad busy'; label = 'Stop now'; btnCls = 'rec big-btn'; sub = 'Keep moving naturally: this tail is the continuation of your last moves, used as their targets in training. Do not hold still: still end frames are trimmed away.'; }
-    else if (ph === 'operator') { state = 'Operator drives · recording'; cls = 'rec'; pillT = 'Recovery demo'; pillC = 'bad busy'; label = 'Stop recording'; btnCls = 'rec big-btn'; sub = 'Recover and place the cube, then press Stop. The demo is saved by itself and the policy starts again.'; }
+    if (ph === 'operator' && o.rec === 'recording' && o.stopping_in != null) { state = `Stopping in ${o.stopping_in.toFixed(1)} s`; cls = 'rec'; pillT = 'Recording the tail'; pillC = 'bad busy'; label = 'Stop now (Space)'; btnCls = 'rec big-btn'; sub = 'Keep moving naturally: this tail is the continuation of your last moves, used as their targets in training. Do not hold still: still end frames are trimmed away.'; }
+    else if (ph === 'operator') { state = 'Operator drives · recording'; cls = 'rec'; pillT = 'Recovery demo'; pillC = 'bad busy'; label = 'Give back (Space)'; btnCls = 'rec big-btn'; sub = 'Recover and place the cube, then press Space (or this button) to give control back. The demo is saved by itself and the policy starts again.'; }
     else if (ph === 'taking_over') { state = 'Taking over…'; cls = 'warn'; pillT = 'Taking over'; pillC = 'warn busy'; label = 'Take over'; mainOn = false; }
-    else if (ph === 'saving' && rc.resume_in != null) { state = rc.resume_in > 0.05 ? `Saving · policy starts again in ${Math.ceil(rc.resume_in)} s` : 'Saving · policy starts again when saved'; cls = 'warn'; pillT = 'Saving'; pillC = 'warn busy'; label = 'Cancel restart'; btnCls = 'big-btn'; sub = 'The countdown runs while the demo is saved; the policy starts when both are over. The arm holds its position: keep clear.'; }
+    else if (ph === 'saving' && rc.resume_in != null) { state = rc.resume_in > 0.05 ? `Saving · policy starts again in ${Math.ceil(rc.resume_in)} s` : 'Saving · policy starts again when saved'; cls = 'warn'; pillT = 'Saving'; pillC = 'warn busy'; label = 'Cancel restart (Esc)'; btnCls = 'big-btn'; sub = 'The countdown runs while the demo is saved; the policy starts when both are over. The arm holds its position: keep clear.'; }
     else if (ph === 'saving') { state = 'Saving the recovery demo…'; cls = 'warn'; pillT = 'Saving'; pillC = 'warn busy'; label = 'Take over'; mainOn = false; sub = 'The arm holds its position. The policy restart is cancelled.'; }
-    else if (ph === 'resuming') { state = `Policy starts again in ${Math.ceil(rc.resume_in || 0)} s`; cls = 'warn'; pillT = 'Policy restart'; pillC = 'warn busy'; label = 'Cancel restart'; btnCls = 'big-btn'; sub = 'Keep clear: the arm moves by itself when the countdown ends.'; }
+    else if (ph === 'resuming') { state = `Policy starts again in ${Math.ceil(rc.resume_in || 0)} s`; cls = 'warn'; pillT = 'Policy restart'; pillC = 'warn busy'; label = 'Cancel restart (Esc)'; btnCls = 'big-btn'; sub = 'Keep clear: the arm moves by itself when the countdown ends.'; }
     else {
       const can = rcCanTakeOver(rc);
       state = rc.preview ? (ph === 'policy' ? 'Preview: the policy runs, nothing is sent to the robot' : 'Preview: policy stopped')
         : ph === 'policy' ? 'Policy drives' : ph === 'aborted' ? 'Take-over aborted: policy stopped, arm holding' : 'Nobody drives (policy stopped)';
       cls = ph === 'aborted' ? 'bad' : ph === 'policy' ? 'ok' : 'idle'; pillT = ph === 'policy' ? 'Policy running' : 'Recovery mode'; pillC = ph === 'policy' ? 'ok' : '';
-      label = 'Take over'; btnCls = 'rec big-btn'; mainOn = can;
+      label = rc.preview ? 'Take over' : 'Take over (Space)'; btnCls = 'rec big-btn'; mainOn = can;
       sub = rc.preview ? 'Preview: the policy drives nothing, so there is nothing to take over. Compare the Prediction time in card 4.'
-        : can ? 'Hold the glove where the robot hand is, then Take over: the policy stops and your recovery is recorded.' : 'Take-over not possible now: ' + (rc.problems || []).join('; ') + '.';
+        : can ? 'Hold the glove where the robot hand is, then press Space (or Take over): the policy stops and your recovery is recorded. Space again gives control back.' : 'Take-over not possible now: ' + (rc.problems || []).join('; ') + '.';
     }
   }
   else if (o.policyMode) { const v = polView(inf, r); state = v.state; cls = v.cls; sub = v.sub + ' Launch, checks and log: section 4.'; pillT = v.pill; pillC = v.pillC; label = v.go; btnCls = v.goCls; mainOn = v.goOn; }

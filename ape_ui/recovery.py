@@ -38,7 +38,9 @@ FAILURES = (("missed_grasp", "Missed grasp"), ("dropped_cube", "Dropped cube"), 
             ("stuck", "Stuck"), ("cube_pushed_away", "Cube pushed away"), ("two_cubes_grasped", "Two cubes grasped"),
             ("collision", "Collision"), ("other", "Other"))
 FAILURE_KEYS = {k for k, _ in FAILURES}
-MIN_FREE_GB = 20.0      # no take-over below this: encoding is paused while a policy runs, so raw recordings pile up
+MIN_FREE_GB = 5.0       # no take-over below this: encoding is paused while a policy runs, so raw recordings pile up.
+                        # A take-over demo is about 0.5 GB raw (max 0.8, s27 on 2026-12-03) and the node's log has no images
+                        # in this mode, so 5 GB is about 10 demos. 20 GB until 2026-12-03 blocked take-overs needlessly.
 RESUME_S = 3.0          # default restart countdown, from the logger's stop (setting "resume_s", 0 .. MAX_RESUME_S)
 MAX_RESUME_S = 30.0
 WARN_S = 1.0            # the restart never comes sooner after the save: the page plays its warning tone WARN_S before

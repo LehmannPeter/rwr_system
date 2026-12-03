@@ -2472,7 +2472,7 @@ def eval_list():
 
 @app.post("/api/eval/upload")
 def eval_upload_start():
-    """Copy the evaluated runs to the Training machine and verify them there by checksum (eval_upload.py). Deletes nothing there; here it deletes the full inference log of each run verified with its policy_log.h5."""
+    """Copy the evaluated runs to the Training machine and verify them there by checksum (eval_upload.py). Deletes nothing there; here it deletes the full inference log of each run verified with its policy_log.h5, and the videos of each verified run (since 2026-12-03)."""
     if job.running:
         raise HTTPException(409, "Another processing or upload job is still running (card 3).")
     if inference.policy_on or evals.busy:
