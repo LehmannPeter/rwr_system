@@ -288,7 +288,7 @@ def test_countdown_can_be_cancelled(S, R, monkeypatch):
 
 @pytest.mark.parametrize("setup,why", [
     (lambda S: S.monitor.stamps.update(glove=[time.time() - 5]), "no glove data"),
-    (lambda S: setattr(S, "disk_free_gb", lambda: 12.0), "12 GB disk space"),
+    (lambda S: setattr(S, "disk_free_gb", lambda: 3.0), "3 GB disk space"),   # below MIN_FREE_GB (5 GB since 2026-12-03)
     (lambda S: S.monitor.unready.add("rec_start"), "logger of the recovery launch not up"),
     (lambda S: setattr(S.recovery, "preview", True), "off in preview"),
     (lambda S: setattr(S.stcheck, "items", lambda: [{"level": "confirm", "title": "Hand calibration changed"}]), "station check: Hand calibration changed"),
@@ -543,16 +543,22 @@ def test_start_buttons_tick_first():
     assert not [l for l in presses if "play('rise')" in l]               # the rising beep never comes from a press
 
 
-def test_no_key_takes_over():
-    """Take over is a button only (2026-12-01): no keydown handler may reach it."""
+def test_only_space_takes_over():
+    """Take over and give back by keyboard: Space only (since 2026-12-03; a button only before). Exactly one keydown
+    handler reaches the take-over, it acts on e.code Space, ignores held keys and text fields, and Esc only cancels the
+    restart."""
     import re
     html = (HERE.parent / "static" / "index.html").read_text()
     handlers = [m.start() for m in re.finditer(r"addEventListener\('keydown'", html)]
     assert handlers
-    for at in handlers:
-        body = html[at:html.index("\n});", at)]
-        assert "rcTakeOver" not in body and "takeover" not in body.lower() and "'t'" not in body
-    assert "Take over (T)" not in html
+    bodies = [html[at:html.index("\n});", at)] for at in handlers]
+    takeover = [b for b in bodies if "rcTakeOver" in b]
+    assert len(takeover) == 1
+    b = takeover[0]
+    assert "e.code === 'Space'" in b and "e.repeat" in b and "rcTyping(e)" in b and "RC.preview" in "".join(html.split("const rcKeys")[1:2])
+    assert b.index("e.code === 'Space'") < b.index("rcTakeOver") < b.index("e.key === 'Escape'")
+    assert "cancel_resume" in b.split("e.key === 'Escape'")[1] and "rcTakeOver" not in b.split("e.key === 'Escape'")[1]
+    assert "'t'" not in b and "Take over (T)" not in html and "Take over (Space)" in html
 
 
 SOUND_CASES = [
@@ -636,7 +642,8 @@ def test_launch_arguments(S, monkeypatch):
         assert not S.inference.running
 
     try:
-        monkeypatch.setattr(S, "disk_free_gb", lambda: 10.0)
+        monkeypatch.setattr(S, "disk_free_gb", lambda: 3.0)   # below MIN_FREE_GB (5 GB since 2026-12-03)
+        monkeypatch.setattr(S, "external_launches", lambda own: [])   # the station's own launches are not this test's
         r = c.post("/api/inference/start", json={"run": RUN, "ckpt": CKPT, "preview": False, "override": True, "recovery": {"session": SES}})
         assert r.status_code == 409 and "disk space" in r.json()["detail"] and not S.inference.running
         monkeypatch.setattr(S, "disk_free_gb", lambda: 500.0)
