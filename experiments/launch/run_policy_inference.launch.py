@@ -18,6 +18,9 @@ from ament_index_python.packages import get_package_share_directory
 # <storage_base_path>/<session>/. Nothing of it moves the robot until APE resumes teleop for a take-over; the
 # retargeter and the teleop node publish nothing while disabled / paused, so the policy alone commands the robot.
 # log_images:=false keeps the camera images out of the inference node's log (recovery mode sets it).
+#
+# Colour switch: add red_policy_ckpt_path:=/path/to/red_policy.pth to load a second policy, run by the command
+# "start red" (APE sends it when the workspace camera shows a red cube; see ape_ui/colour_switch.py).
 
 def launch_setup(context, *args, **kwargs):
     # Get the launch arguments
@@ -40,6 +43,7 @@ def launch_setup(context, *args, **kwargs):
         output='screen',
         parameters=[{
             "policy_ckpt_path": policy_ckpt_path,
+            "red_policy_ckpt_path": ParameterValue(LaunchConfiguration("red_policy_ckpt_path"), value_type=str),
             "inference_cfg_file": inference_cfg_file,
             "logfile_root": "inference_logs",
             "preview": LaunchConfiguration("preview").perform(context) == "true",
@@ -98,6 +102,12 @@ def generate_launch_description():
         'policy_ckpt_path',
         default_value='',
         description='The ckpt path of the model to load. There should be `config.yaml` in its directory or parent directory'
+    )
+
+    red_policy_ckpt_arg = DeclareLaunchArgument(
+        'red_policy_ckpt_path',
+        default_value='',
+        description='Colour switch: a second policy, run instead by the command "start red". Empty: none.'
     )
 
     inference_cfg_arg = DeclareLaunchArgument(
@@ -171,6 +181,7 @@ def generate_launch_description():
         storage_base_path_arg,
         log_images_arg,
         policy_ckpt_arg,
+        red_policy_ckpt_arg,
         inference_cfg_arg,
         oakd_config_arg,
         enable_hand_controller_arg,

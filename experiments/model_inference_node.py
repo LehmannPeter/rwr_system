@@ -12,6 +12,11 @@ Keys containing "arm" are treated as a 7-dim arm pose (PoseStamped:
 position + quaternion); keys containing "hand" as a Float32MultiArray of
 joint angles. Single- vs dual-arm is just how many entries the dicts have,
 so the same node handles both unimanual and bimanual policies.
+
+Colour switch (since 2026-12-04): with red_policy_ckpt_path set, a second policy is loaded next to policy_ckpt_path.
+"start red" runs it, "start" runs the policy of policy_ckpt_path as always. The node does not decide which one: APE
+looks at the workspace camera at Start policy and sends "start red" for a red cube (ape_ui/colour_switch.py). Both
+policies must use the same inference config, and neither may take the target-colour command.
 """
 import time
 import numpy as np
@@ -132,6 +137,7 @@ class PolicyPlayerAgent(Node):
 
         # --- Declare and get parameters ---
         self.declare_parameter("policy_ckpt_path", "")   # assume the policy ckpt is saved with its config
+        self.declare_parameter("red_policy_ckpt_path", "")   # optional: a second policy, run by "start red" (colour switch)
         self.declare_parameter("hand_qpos_dim", 17)
         self.declare_parameter("preview", False)
         self.declare_parameter("allow_arm_init", False)
@@ -154,6 +160,7 @@ class PolicyPlayerAgent(Node):
 
         self.declare_parameter("inference_cfg_file", "")
         self.policy_ckpt_path = self.get_parameter("policy_ckpt_path").value
+        self.red_policy_ckpt_path = self.get_parameter("red_policy_ckpt_path").value
         self.hand_qpos_dim = self.get_parameter("hand_qpos_dim").value
         self.logfile_root = self.get_parameter("logfile_root").value
         self.log_images = bool(self.get_parameter("log_images").value)
@@ -222,10 +229,20 @@ class PolicyPlayerAgent(Node):
         # --- Utils ---
         self.bridge = CvBridge()
 
-        # --- Load policy ---
+        # --- Load policy (and the red policy of the colour switch) ---
         print(f"About to load policy")
-        self.policy = get_policy_from_ckpt(self.policy_ckpt_path)
-        self.policy.reset_policy()
+        # name -> (checkpoint path, policy); "" is the policy of policy_ckpt_path, run by a plain "start"
+        self.policies = {"": (self.policy_ckpt_path, get_policy_from_ckpt(self.policy_ckpt_path))}
+        if self.red_policy_ckpt_path:
+            for path in (self.policy_ckpt_path, self.red_policy_ckpt_path):
+                if (training_config(path).get("task_command") or {}).get("enabled"):
+                    raise RuntimeError(f"The colour switch cannot use {path}: it was trained with the target-colour command.")
+            print(f"About to load the red policy of the colour switch")
+            self.policies["red"] = (self.red_policy_ckpt_path, get_policy_from_ckpt(self.red_policy_ckpt_path))
+        for _, policy in self.policies.values():
+            policy.reset_policy()
+        self.active = ""   # which of self.policies runs (or ran last)
+        self.active_ckpt_path, self.policy = self.policies[""]
 
         # --- Target-colour command (bonus subtask): only when the policy was trained with it ---
         # rwr_il writes task_command (enabled, datakey, classes) into the run's config.yaml; policies without it
@@ -269,8 +286,15 @@ class PolicyPlayerAgent(Node):
 
     def command_callback(self, msg: ROSString):
         """Handle commands received via /model_inference_command."""
-        command = msg.data.strip().lower()
+        words = msg.data.strip().lower().split()
+        command, which = (words[0] if words else ""), " ".join(words[1:])
+        if which and command != "start":
+            self.get_logger().warn(f"Unknown command: {msg.data.strip()}")
+            return
         if command == "start":
+            if which not in self.policies:
+                self.get_logger().warn(f"Not started: no {which!r} policy is loaded (launch with red_policy_ckpt_path).")
+                return
             if self.arm_init_deadline is not None or self.arm_init_failed:
                 self.get_logger().warn("Arm initialization is pending or failed. Finish it, retry init_arm, or reset.")
                 return
@@ -278,12 +302,17 @@ class PolicyPlayerAgent(Node):
                 self.get_logger().warn(f"Not started: {self.task_command_problem()}. Set the target in APE first.")
                 return
             if not self.running_policy:
+                self.active = which
+                self.active_ckpt_path, self.policy = self.policies[which]
                 self.start_logging()
                 self.policy.reset_policy()
                 self.policy_stamp = None
                 self.task_running_colour = None
                 self.running_policy = True
-                self.get_logger().info("Policy started.")
+                if len(self.policies) > 1:   # APE reads which one runs from this line
+                    self.get_logger().info(f"Policy started. Running the {which or 'main'} policy: {self.active_ckpt_path}")
+                else:
+                    self.get_logger().info("Policy started.")
         elif command == "stop":
             if self.arm_init_deadline is not None:
                 self.abort_arm_init("stopped by operator")
@@ -295,7 +324,8 @@ class PolicyPlayerAgent(Node):
             if self.running_policy or self.arm_init_deadline is not None:
                 self.get_logger().warn("Stop policy execution or arm initialization before resetting.")
                 return
-            self.policy.reset_policy()
+            for _, policy in self.policies.values():
+                policy.reset_policy()
             self.policy_stamp = None
             self.arm_init_failed = False
             self.get_logger().info("Policy state reset.")
@@ -313,11 +343,11 @@ class PolicyPlayerAgent(Node):
             self.log_file.close()
             self.get_logger().info(f"Closed previous log file: {self.log_filename}")
 
-        parent_dir = os.path.dirname(self.policy_ckpt_path)         # -> /.../20250117-231131_egocentric/checkpoints
+        parent_dir = os.path.dirname(self.active_ckpt_path)         # -> /.../20250117-231131_egocentric/checkpoints
         parent_parent_dir = os.path.dirname(parent_dir)             # -> /.../20250117-231131_egocentric
         experiment_name = os.path.basename(parent_parent_dir)       # -> 20250117-231131_egocentric
 
-        ckpt_filename = os.path.basename(self.policy_ckpt_path)     # -> checkpoint_2150.pth
+        ckpt_filename = os.path.basename(self.active_ckpt_path)     # -> checkpoint_2150.pth
         ckpt_name_no_ext = os.path.splitext(ckpt_filename)[0]       # -> checkpoint_2150
 
         # 2) Use current time as the experiment timestamp

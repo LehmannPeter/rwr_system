@@ -26,9 +26,12 @@ say = lambda level, text: print(f"[model_inference_node.py-1] [{level}] [{time.t
 
 def command(msg):
     c = msg.data.strip().lower()
-    if c == "start" and not st["on"]:
+    red = args.get("red_policy_ckpt_path", "")   # colour switch: "start red" runs this one
+    if c in ("start", "start red") and not st["on"]:
+        if c == "start red" and not red: return say("WARN", "Not started: no 'red' policy is loaded (launch with red_policy_ckpt_path).")
         if st["init_until"]: return say("WARN", "Arm initialization is pending or failed. Finish it, retry init_arm, or reset.")
-        st["on"], st["steps"] = True, 0; say("INFO", "Policy started.")
+        st["on"], st["steps"] = True, 0
+        say("INFO", f"Policy started. Running the {'red' if c == 'start red' else 'main'} policy: {red if c == 'start red' else args.get('policy_ckpt_path')}" if red else "Policy started.")
     elif c == "stop":
         if st["init_until"]: st["init_until"] = None; say("ERROR", "Arm initialization stopped: stopped by operator.")
         if st["on"]: st["on"] = False; say("INFO", "Policy stopped.")

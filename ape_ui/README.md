@@ -255,6 +255,18 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      button reads *Stop move*. (Before, the button only existed in a live launch and the
      inference node drove the arm with `init_arm` at about 2 cm/s; that path is still in
      the node and the page uses it only with a server from before this change.)
+   - **Colour switch** (since 2026-12-04, `colour_switch.py`), for graded runs of subtask 2.2 (one cube, colour chosen
+     at random before the run, nobody may tell the policy the colour): tick *Colour switch* and choose the red policy's
+     *Run* and *Checkpoint*; the selection above is the all-colour policy. The launch loads both
+     (`red_policy_ckpt_path:=`). At *Start policy* APE looks at the workspace camera for 0.5 s (5 images; up to 1 s
+     if unclear) and starts the red policy for a red cube (`start red`), the all-colour policy for a blue or yellow
+     cube, an unclear picture or no camera image (`start`). While the launch waits, the card shows what the camera
+     sees now and which policy would start; while a policy runs, what was seen and which one runs. Each evaluated run is
+     kept under the policy that ran, with `colour_switch` in its `trial.json` (colour, votes, images, seconds, the
+     pair) and `switch_colour` / `switch_policy` in `trials.csv`. A start from a terminal (`ros2 topic pub ... "start
+     red"`) is recorded too, but without a camera decision. Not with policies that take the target-colour command.
+     Detector tested on 253 robot trials and 600 demos: no wrong colour; the normal trials 136 right, 1 unclear (red
+     cube, so the all-colour policy). It assumes the arena at its marked position. Test: `tests/test_colour_switch.py`.
    - APE stops a live policy by itself when the robot leaves Ready (reflex, stop button,
      controller gone), so no targets pile up for the next controller start. Stop policy
      makes the arm hold its last target; it is not a safety stop.

@@ -198,7 +198,7 @@ class Recovery:
             self.phase, self.resume_at, self.message, self.level = "taking_over", None, "", ""
             self.restart_cancelled, self.pending_label = False, None
         t0 = self.clock()
-        tk = {"requested_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t0)), "run": S.inference.run, "ckpt": S.inference.ckpt,
+        tk = {"requested_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t0)), "run": S.inference.active_policy()[0], "ckpt": S.inference.active_policy()[1],   # with the colour switch: the one that ran
               "eval_run": None, "failure": None, "settle_s": self.settle_s, "policy_was_running": bool(S.inference.policy_on)}
         recording = resumed = False
         try:

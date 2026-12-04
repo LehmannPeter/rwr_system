@@ -50,6 +50,7 @@ import franka_config
 import camera_shift
 import recovery as recovery_mode
 import station_check
+import colour_switch
 WORKSPACE = Path(os.environ.get("RWR_WS", Path.home() / "rwr_humble_ws"))
 DATA = WORKSPACE / "data"  # raw/<session>/, processed/<session>_10hz/, datasets/<version>/, manifest.csv
 RAW = DATA / "raw"
@@ -444,6 +445,7 @@ class InferenceProc(PtyProcess):
     def __init__(self):
         super().__init__("inference")
         self.preview, self.run, self.ckpt, self.arm_init = True, None, None, False
+        self.red_run, self.red_ckpt = None, None   # colour switch: the policy run for a red cube (run, ckpt above: all others)
         self.init_pose = None      # where this launch's init_arm goes: the center pose as [x, y, z, qx, qy, qz, qw]
         self._clear()
 
@@ -460,12 +462,16 @@ class InferenceProc(PtyProcess):
         self._seen_none = False    # no listener of a previous launch is left on the command topic
         self._init_asked = None    # when APE asked for the move to the center pose, until the node confirms it
         self.log_file = None       # the inference node's own log of the current policy start
+        self.active = None         # colour switch: "red" or "main", which policy the node started last (from its log)
+        self.switch = None         # colour switch: the last decision at Start policy (colour_switch.collect)
+        self.switch_fresh = False  # the decision was made for the start the node reports next (else it was started elsewhere)
 
-    def begin(self, argv, run, ckpt, preview, arm_init, init_pose=None):
+    def begin(self, argv, run, ckpt, preview, arm_init, init_pose=None, red=None):
         if self.running:
             raise RuntimeError("The policy launch is already running")
         self._clear()
         self.run, self.ckpt, self.preview, self.arm_init = run, ckpt, bool(preview), bool(arm_init)
+        self.red_run, self.red_ckpt = red if red else (None, None)
         self.init_pose = list(init_pose) if arm_init and init_pose else None
         self.start(argv, cwd=WORKSPACE, env=ROS_ENV)
 
@@ -477,6 +483,10 @@ class InferenceProc(PtyProcess):
                 self.log_file = line.split("Started new log file:", 1)[1].strip()
             if "Policy started." in line:
                 self.policy_on, self.policy_since, self.pauses, self.last_pause, self.slow, self.note = True, time.time(), 0, None, 0, ""
+                self.active = "red" if "Running the red policy" in line else "main"
+                if not self.switch_fresh:   # started from a terminal: the camera was not asked for this run
+                    self.switch = None
+                self.switch_fresh = False
             elif "Policy stopped." in line:
                 self.policy_on = False
             elif "Arm initialization started" in line:
@@ -505,6 +515,12 @@ class InferenceProc(PtyProcess):
     def ask_init(self):
         self.init, self._init_asked = "moving", time.time()
 
+    def active_policy(self):
+        """(run, ckpt) of the policy the node runs, or ran last: the red one only when the colour switch started it."""
+        if self.red_run and self.active == "red":
+            return self.red_run, self.red_ckpt
+        return self.run, self.ckpt
+
     def node_ready(self):
         """True once the inference node of THIS launch listens for commands: it does so after its policy is loaded.
         A listener left over from a launch stopped a moment ago does not count."""
@@ -519,6 +535,8 @@ class InferenceProc(PtyProcess):
         d = super().info()
         d.update(
             preview=self.preview, run=self.run, ckpt=self.ckpt, arm_init=self.arm_init,
+            red_run=self.red_run, red_ckpt=self.red_ckpt, active=self.active, switch=self.switch,
+            switch_now=switch_view.info() if self.red_run and self.running and not self.policy_on else None,
             init_target="center" if self.arm_init and self.init_pose else None, policy_on=self.policy_on and self.running,
             policy_for=(time.time() - self.policy_since) if self.policy_on and self.policy_since else None,
             init=self.init, problems=self.problems, pauses=self.pauses, slow=self.slow, note=self.note,
@@ -812,12 +830,13 @@ class RosMonitor:
             "franka": get("franka", "arm_state"),
         }
 
-    def frame_bgr(self, cam, width=480):
-        """Latest frame of a camera as a BGR image no wider than width, or None if there is no recent frame."""
+    def frame_bgr(self, cam, width=480, with_time=False):
+        """Latest frame of a camera as a BGR image no wider than width, or None if there is no recent frame.
+        with_time: (arrival time, image) instead."""
         import cv2
         import numpy as np
 
-        item = self.frames.get(cam)
+        item = self.frames.get(cam)   # read once: the camera callback replaces it
         if not item or time.time() - item[0] > 2.0:
             return None
         msg = item[1]
@@ -828,7 +847,7 @@ class RosMonitor:
             img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
         if img.shape[1] > width:
             img = cv2.resize(img, (width, int(round(img.shape[0] * width / img.shape[1]))), interpolation=cv2.INTER_AREA)
-        return img
+        return (item[0], img) if with_time else img
 
     def jpeg(self, cam, width=960, draw=None):
         """Latest frame of a camera as JPEG bytes, or None if there is no recent frame. draw(image) may paint onto it."""
@@ -1830,6 +1849,34 @@ def station_items():
     return items + stcheck.items()
 
 
+switch_view = colour_switch.Watch()   # colour switch: what the workspace camera shows now, for the policy card
+
+
+def switch_watch():
+    """Background loop: while a colour-switch launch waits for Start policy, look at the workspace camera twice a second, so
+    the policy card can show which policy would start. The decision at Start policy is made afresh (_switch_decide)."""
+    while True:
+        time.sleep(0.5)
+        try:
+            if monitor is None or not (inference.running and inference.red_run) or inference.policy_on:
+                switch_view.clear()
+                continue
+            img = monitor.frame_bgr(CAMERAS[0])
+            if img is not None:
+                switch_view.observe(img)
+        except Exception:
+            switch_view.clear()
+
+
+def _switch_decide():
+    """Colour switch at Start policy: decide the cube colour from the workspace camera images that arrive from now on
+    (0.5 s, up to 1 s if unclear) and say which policy to start. Unclear or no camera: the all-colour policy."""
+    decision = colour_switch.collect(lambda: monitor.frame_bgr(CAMERAS[0], with_time=True) if monitor else None)
+    decision.update(red={"run": inference.red_run, "ckpt": inference.red_ckpt}, other={"run": inference.run, "ckpt": inference.ckpt},
+                    decided_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+    return decision
+
+
 def placement_watch():
     """Background loop: the placement guide looks at the workspace camera about three times per second while it is on."""
     while True:
@@ -1925,6 +1972,7 @@ async def lifespan(app):
     threading.Thread(target=camera_watch, daemon=True).start()
     threading.Thread(target=station_watch, daemon=True).start()
     threading.Thread(target=recovery_watch, daemon=True).start()
+    threading.Thread(target=switch_watch, daemon=True).start()
     threading.Thread(target=tracker.run, daemon=True).start()
     (WORKSPACE / "work").mkdir(exist_ok=True)
     bg.start()
@@ -2224,24 +2272,33 @@ def policy_command(action, override=False):
         return f"The arm is moving to the center pose: {dist * 100:.0f} cm, about {max(1, round(dist / 0.02))} s."
     if not inference.preview:
         _station_guard("a live policy run")
+    run, ckpt, decision = inference.run, inference.ckpt, None
+    if inference.red_run:   # colour switch: look at the cube now, then start the policy for its colour
+        decision = _switch_decide()
+        inference.switch, inference.switch_fresh = decision, True
+        if decision["policy"] == colour_switch.RED:
+            run, ckpt = inference.red_run, inference.red_ckpt
     try:
-        result = policies.check(inference.run, inference.ckpt, _live_state())
+        result = policies.check(run, ckpt, _live_state())
     except PolicyError as exc:
         raise ControlError(str(exc))
     note = ""
     if not inference.preview:
         failed = _failed(result)
         if failed and not override:
-            raise ControlError("Not started, because a check failed: " + "; ".join(failed) + ". Fix it, or confirm in the page that you want to run anyway.")
+            raise ControlError("Not started, because a check failed" + (f" for {run}" if decision else "") + ": " + "; ".join(failed) + ". Fix it, or confirm in the page that you want to run anyway.")
         operate.relax_after_start = False
         note = operate._torque(True)   # the fingers need power to follow the policy
     if not inference.preview:   # a preview moves nothing, so there is nothing to evaluate
         try:   # recording begins before the policy does, so the first moment is in it; it never keeps the policy from starting
-            _eval_begin(_eval_meta(_failed(result)))
+            _eval_begin(_eval_meta(_failed(result), run, ckpt, decision))
         except Exception as exc:
             note = (note + " " if note else "") + f"This run is not being evaluated: {exc}"
+    if decision:
+        what = f"{decision['colour']} cube" if decision["colour"] else f"cube colour unclear ({decision['problem']})"
+        note = (note + " " if note else "") + f"Colour switch: {what}, so the {'red' if decision['policy'] == colour_switch.RED else 'all-colour'} policy runs ({run})."
     try:
-        monitor.policy_command("start")
+        monitor.policy_command("start red" if decision and decision["policy"] == colour_switch.RED else "start")
     except Exception:
         evals.cancel()
         raise
@@ -2262,7 +2319,7 @@ def policy_watch():
             if inference.preview:
                 if monitor.policy_running and not inference.marked:
                     inference.marked = True
-                    policies.mark_previewed(inference.run, inference.ckpt)
+                    policies.mark_previewed(*inference.active_policy())
                 continue
             robot = monitor.info()["robot"]
             if robot and robot["mode"] == "ready":
@@ -2299,6 +2356,7 @@ async def inference_start(request: Request):
     """Start the inference launch: cameras, ORCA hand and the policy. Nothing moves the arm until the policy is started."""
     body = await request.json()
     run, ckpt, preview = str(body.get("run", "")), str(body.get("ckpt", "")), bool(body.get("preview", True))
+    red_run, red_ckpt = str(body.get("red_run") or ""), str(body.get("red_ckpt") or "")   # colour switch, optional
     try:
         _, path, config = policies.resolve(run, ckpt)
         result = await asyncio.to_thread(policies.check, run, ckpt, _live_state())
@@ -2306,8 +2364,22 @@ async def inference_start(request: Request):
         raise HTTPException(400, str(exc))
     if config is None:
         raise HTTPException(400, result["items"][0]["text"])
+    red, red_failed = None, []
+    if red_run or red_ckpt:
+        try:
+            _, red_path, red_config = policies.resolve(red_run, red_ckpt)
+            red_result = await asyncio.to_thread(policies.check, red_run, red_ckpt, _live_state())
+        except PolicyError as exc:
+            raise HTTPException(400, f"Red policy of the colour switch: {exc}")
+        if red_config is None:
+            raise HTTPException(400, "Red policy of the colour switch: " + red_result["items"][0]["text"])
+        if (red_run, red_ckpt) == (run, ckpt):
+            raise HTTPException(400, "The red policy is the same as the all-colour policy. Switch the colour switch off instead.")
+        if policy_uses_target(run) or policy_uses_target(red_run):
+            raise HTTPException(400, "The colour switch cannot be used with a policy trained with the target-colour command.")
+        red, red_failed = (red_run, red_ckpt), [f"red policy: {t}" for t in _failed(red_result)]
     _launch_guard()
-    failed = _failed(result)
+    failed = _failed(result) + red_failed
     if failed and not preview and not body.get("override"):
         raise HTTPException(409, "Not started live, because a check failed: " + "; ".join(failed) + ". Fix it, or confirm in the page that you want to run anyway.")
     session = str((body.get("recovery") or {}).get("session") or "").strip() if isinstance(body.get("recovery"), dict) else ""
@@ -2321,12 +2393,14 @@ async def inference_start(request: Request):
         args += [f"recovery_dataset:={session}", f"storage_base_path:={RAW}", "log_images:=false"]
         if archive_settings()["live_archive"]:
             args.append("live_archive:=true")   # take-over demos go straight into the video archive
+    if red:
+        args.append(f"red_policy_ckpt_path:={red_path}")
     arm_init, pose = not preview, None
     if arm_init:   # lets the node's init_arm command bring the arm to the center pose, the one Move to center uses in the Operate card
         pose = operate.center_pose()
         args += ["allow_arm_init:=true", "arm_init_pose:=[" + ",".join(f"{v:.6f}" for v in pose) + "]"]
     test_cmd = os.environ.get("APE_INFERENCE_TEST_CMD")   # tests only: a stand-in for the launch
-    inference.begin(json.loads(test_cmd) + args[3:] if test_cmd else ros2_cmd(*args), run, ckpt, preview, arm_init, pose)
+    inference.begin(json.loads(test_cmd) + args[3:] if test_cmd else ros2_cmd(*args), run, ckpt, preview, arm_init, pose, red=red)
     operate.reset(dataset=session or None)
     if session:
         recovery.launch_started(session, preview)
@@ -2375,11 +2449,22 @@ def _git_commit():
         return ""
 
 
-def _eval_meta(failed=()):
-    """What is stored with an evaluated run besides the recording: the policy and the station."""
-    info = next((r for r in policies.list_runs() if r["name"] == inference.run), {})
+def _eval_meta(failed=(), run=None, ckpt=None, switch=None):
+    """What is stored with an evaluated run besides the recording: the policy and the station.
+    run, ckpt: the policy that runs (default: the one the node started last). With the colour switch the run is kept
+    under the policy that ran, and colour_switch says what was seen and which pair was loaded."""
+    if run is None:
+        run, ckpt = inference.active_policy()
+    info = next((r for r in policies.list_runs() if r["name"] == run), {})
+    extra = {}
+    if inference.red_run:
+        extra["colour_switch"] = switch or {
+            "colour": None, "policy": colour_switch.RED if inference.active == "red" else colour_switch.OTHER,
+            "problem": "started outside this page: APE did not look at the cube",
+            "red": {"run": inference.red_run, "ckpt": inference.red_ckpt}, "other": {"run": inference.run, "ckpt": inference.ckpt}}
     return {
-        "run": inference.run, "ckpt": inference.ckpt, "algo": info.get("algo", ""), "dataset": info.get("dataset", ""),
+        **extra,
+        "run": run, "ckpt": ckpt, "algo": info.get("algo", ""), "dataset": info.get("dataset", ""),
         "note": "", "failed_checks": list(failed), "rwr_system_commit": _git_commit(),
         "target_at_start": target.message(),
         "recovery_mode": recovery.trial_meta(),   # started in teleop recovery mode: leave it out of policy comparisons

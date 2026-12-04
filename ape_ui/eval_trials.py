@@ -66,7 +66,8 @@ NICE = ["nice", "-n", "10"] if shutil.which("nice") else []   # encoders never t
 TRIAL_ID = re.compile(r"^\d{8}-\d{6}(_\d+)?$")
 CSV_FIELDS = ["id", "started", "run", "ckpt", "algo", "dataset", "duration_s", "end_reason", "placed", "placed_180", "counted_live", "recounted",
               "seconds_per_cube", "auto_still_s", "auto_hand_closings", "predict_ms", "dropped_steps", "note", "folder",
-              "ee_offset_cm", "franka_standard"]   # from the stored robot settings (franka_config.py), added 2026-11-28 at the end
+              "ee_offset_cm", "franka_standard",   # from the stored robot settings (franka_config.py), added 2026-11-28 at the end
+              "switch_colour", "switch_policy"]    # colour switch (colour_switch.py), added 2026-12-04: colour seen, red | other
 
 
 def _name(text, fallback):
@@ -709,7 +710,9 @@ class EvalTrials:
                    "recounted": len((t.get("detection") or {}).get("placed") or []) if (t.get("detection") or {}).get("state") == "done" else "",
                    "auto_still_s": auto.get("still_s", ""), "auto_hand_closings": auto.get("hand_closings", ""),
                    "predict_ms": timing.get("predict_ms", ""), "dropped_steps": timing.get("dropped_total", ""),
-                   **franka_config.summary((t.get("station") or {}).get("end_effector_parameters"))}
+                   **franka_config.summary((t.get("station") or {}).get("end_effector_parameters")),
+                   **({"switch_colour": t["colour_switch"].get("colour") or "unclear", "switch_policy": t["colour_switch"].get("policy", "")}
+                      if t.get("colour_switch") else {})}
             rows.append({k: ("" if row.get(k) is None else row.get(k)) for k in CSV_FIELDS})
         tmp = self.folder / "trials.csv.tmp"
         with open(tmp, "w", newline="") as f:

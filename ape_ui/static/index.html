@@ -482,7 +482,15 @@ input[type=range] { width: 100%; }
       </div>
       <div id="rc-msg"></div>
     </div>
+    <div class="row" style="margin-top:6px">
+      <label title="For graded runs with one cube of a random colour: a red cube starts a red-only policy, any other cube the policy chosen above. APE decides from the workspace camera when Start policy is pressed; nobody tells it the colour."><input type="checkbox" id="pol-sw"> Colour switch</label>
+      <span class="row" id="pol-sw-sel" hidden>for a red cube run
+        <label>Run <select id="pol-red-run" style="max-width:260px"></select></label>
+        <label>Checkpoint <select id="pol-red-ckpt" style="max-width:220px"></select></label>
+      </span>
+    </div>
     <div class="muted" id="pol-info"></div>
+    <div class="muted" id="pol-sw-info" hidden>Colour switch on: at <b>Start policy</b> APE looks at the workspace camera for half a second (up to one second if unclear). A <b>red</b> cube starts the red policy chosen here; a blue or yellow cube, or a picture where the colour is not clear, starts the policy chosen above (the all-colour policy). Both are loaded by the launch. Each evaluated run is kept under the policy that ran; its record says what the camera saw.</div>
     <div id="pol-box" style="display:none; margin-top:12px">
       <div class="op-state idle" id="pol-state"></div>
       <div class="op-timer" id="pol-timer"></div>
@@ -1302,6 +1310,8 @@ let POL = {runs: [], folder: ''}, PCHK = null, INF = null, polHave = false, polB
 const stored = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
 const polSel = () => ({run: $('pol-run').value, ckpt: $('pol-ckpt').value});
+const polSw = () => $('pol-sw').checked ? {red_run: $('pol-red-run').value, red_ckpt: $('pol-red-ckpt').value} : null;   // colour switch: the red policy, or null
+const polShort = run => esc(String(run || '').replace(/^(\d{8}-\d{6})_.*/, '$1'));
 function setOptions(sel, html) { if (sel.dataset.html !== html) { sel.dataset.html = html; sel.innerHTML = html; return true; } return false; }   // only rebuilt when the list changed, so an open list stays open
 function fillPolicies() {
   const run = $('pol-run'), ck = $('pol-ckpt'), locked = INF && INF.running && INF.run;
@@ -1312,6 +1322,18 @@ function fillPolicies() {
   setOptions(ck, r ? r.checkpoints.map(c => `<option value="${esc(c.name)}">${esc(c.name.replace(/^checkpoints\//, ''))} · ${c.mb} MB</option>`).join('') : '');
   ck.dataset.run = run.value;
   if (r && r.checkpoints.some(c => c.name === wantCk)) ck.value = wantCk;
+  // colour switch: the red policy's run and checkpoint (shown while the launch runs: what it loaded)
+  const sw = $('pol-sw'), rrun = $('pol-red-run'), rck = $('pol-red-ckpt');
+  if (locked) { sw.checked = !!INF.red_run; sw.dataset.locked = '1'; }
+  else if (!sw.dataset.init || sw.dataset.locked) { sw.dataset.init = '1'; delete sw.dataset.locked; sw.checked = stored('pol_sw') === '1'; }   // after a launch: the operator's own choice again
+  const wantRed = locked && INF.red_run ? INF.red_run : (rrun.value || stored('pol_red_run'));
+  setOptions(rrun, POL.runs.filter(x => !x.task_command).map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join('') || '<option value="">no runs yet</option>');
+  if (POL.runs.some(x => x.name === wantRed)) rrun.value = wantRed;
+  const rr = POL.runs.find(x => x.name === rrun.value), wantRck = locked && INF.red_run ? INF.red_ckpt : (rck.dataset.run === rrun.value && rck.value ? rck.value : stored('pol_red_ckpt'));
+  setOptions(rck, rr ? rr.checkpoints.map(c => `<option value="${esc(c.name)}">${esc(c.name.replace(/^checkpoints\//, ''))} · ${c.mb} MB</option>`).join('') : '');
+  rck.dataset.run = rrun.value;
+  if (rr && rr.checkpoints.some(c => c.name === wantRck)) rck.value = wantRck;
+  $('pol-sw-sel').hidden = $('pol-sw-info').hidden = !sw.checked;
   const folder = `<code>${esc(POL.folder || '')}</code>`;
   $('pol-info').innerHTML = !r ? `No policies on this PC yet. Copy a training run into ${folder}<code>/&lt;run&gt;/</code>: its <code>config.yaml</code> and <code>checkpoints/*.pth</code>, in that layout.`
     : `${r.algo ? esc(r.algo) + ', trained' : 'Trained'} on dataset version <b>${esc(r.dataset || 'unknown')}</b>.${r.task_command ? ' <b>Takes the target-colour command</b>: switch the Target panel (Operate card) on and set a target before starting; it pauses while none is published.' : ''} Runs are read from ${folder}. Every start of the policy writes a log to <code>${esc(POL.logs_folder || '')}</code> (${POL.logs_gb} GB so far; with both images in every step, about 1.4 GB per minute).`;
@@ -1338,11 +1360,23 @@ function renderChecks() {
   if (polShown !== html) { polShown = html; $('pol-checks').innerHTML = html; }
 }
 const polFailed = () => (PCHK ? PCHK.items : []).filter(i => i.status === 'bad');
+async function polRedItems(red) {   // the red policy's check results, titled as such; [] without the colour switch
+  if (!red || !red.red_run || !red.red_ckpt) return [];
+  try {
+    const r = await fetch(`/api/policies/check?run=${encodeURIComponent(red.red_run)}&ckpt=${encodeURIComponent(red.red_ckpt)}`, {cache: 'no-store'});
+    const c = r.ok ? await r.json() : {items: [{title: 'Policy files', status: 'bad', text: ((await r.json().catch(() => ({}))).detail) || 'The checks could not be run.'}]};
+    return c.items.map(i => ({...i, title: 'Red policy · ' + i.title}));
+  } catch (e) { return []; }
+}
 const polList = items => items.map(i => '• ' + i.title + ': ' + i.text).join('\n');
 async function polLaunch(preview) {
   const {run, ckpt} = polSel(); if (!run || !ckpt) return toast('Choose a run and a checkpoint first.');
+  const red = polSw();
+  if (red && (!red.red_run || !red.red_ckpt)) return toast('Colour switch: choose the red policy\'s run and checkpoint, or switch it off.');
+  if (red && red.red_run === run && red.red_ckpt === ckpt) return toast('Colour switch: the red policy is the same as the one above. Choose another one, or switch it off.');
   await loadChecks();
-  const bad = polFailed(), warn = (PCHK ? PCHK.items : []).filter(i => i.status === 'warn');
+  const redItems = await polRedItems(red);
+  const bad = polFailed().concat(redItems.filter(i => i.status === 'bad')), warn = (PCHK ? PCHK.items : []).concat(redItems).filter(i => i.status === 'warn');
   if (!preview) {
     let msg = 'Start the policy launch LIVE?\n\nThe cameras and the ORCA hand start (the hand moves to neutral). The arm stays still until you press Start policy.';
     if (bad.length) msg += '\n\nFAILED CHECKS:\n' + polList(bad);
@@ -1362,7 +1396,7 @@ async function polLaunch(preview) {
     recovery = {session: name};
   }
   $('inference-details').open = true;
-  await post('/api/inference/start', {run, ckpt, preview, override: !preview && bad.length > 0, recovery});
+  await post('/api/inference/start', {run, ckpt, preview, override: !preview && bad.length > 0, recovery, ...(red || {})});
 }
 async function polCmd(action, body) {
   if (polBusy) return; polBusy = true;
@@ -1374,7 +1408,7 @@ async function polGo() {   // the big button: start or stop the loaded policy
   let override = false;
   if (!INF.preview) {
     await loadChecks();
-    const bad = polFailed();
+    const bad = polFailed().concat((await polRedItems(INF.red_run ? {red_run: INF.red_run, red_ckpt: INF.red_ckpt} : null)).filter(i => i.status === 'bad'));
     if (!confirm('Start the policy LIVE now?\n\nThe arm and the hand move by themselves as soon as you confirm. Keep clear. One person stays at the stop button.' + (bad.length ? '\n\nFAILED CHECKS:\n' + polList(bad) + '\n\nRun anyway?' : ''))) return;
     override = bad.length > 0;
   }
@@ -1455,6 +1489,9 @@ $('pol-center').onclick = () => {
 };
 $('pol-run').onchange = () => { store('pol_run', $('pol-run').value); fillPolicies(); store('pol_ckpt', $('pol-ckpt').value); loadChecks(); };
 $('pol-ckpt').onchange = () => { store('pol_ckpt', $('pol-ckpt').value); loadChecks(); };
+$('pol-sw').onchange = () => { store('pol_sw', $('pol-sw').checked ? '1' : ''); fillPolicies(); };
+$('pol-red-run').onchange = () => { store('pol_red_run', $('pol-red-run').value); fillPolicies(); store('pol_red_ckpt', $('pol-red-ckpt').value); };
+$('pol-red-ckpt').onchange = () => { store('pol_red_ckpt', $('pol-red-ckpt').value); };
 function polView(p, robot) {   // what the loaded policy is doing, for this card and for the Operate card
   const ready = !!(robot && robot.mode === 'ready'), live = !p.preview;
   const v = {go: 'Start policy', goCls: live ? 'rec big-btn' : 'primary big-btn', goOn: p.node_ready && (!live || ready), cls: 'idle', pillC: '', sub: ''};
@@ -1469,6 +1506,18 @@ function polView(p, robot) {   // what the loaded policy is doing, for this card
     v.sub = !live ? 'Start policy: its outputs are shown in the Live view only. Nothing is sent to the arm or the hand.' : ready ? 'Start policy makes the arm and the hand move by themselves. Two people present, one at the stop button.' : 'The robot is not Ready, so the policy cannot be started live. Start or restart the controller (section 1).';
   }
   return v;
+}
+const SWC = {red: 'red', blue: 'blue', yellow: 'yellow'};
+function polSwitchNote(p) {   // colour switch: the pair that is loaded, what the camera shows now, and what the last start chose
+  const which = pol => pol === 'red' ? `the <b>red</b> policy (${polShort(p.red_run)})` : `the <b>all-colour</b> policy (${polShort(p.run)})`;
+  const seen = d => d.colour ? `<b>${SWC[d.colour] || esc(d.colour)}</b> cube (${d.votes[d.colour]} of ${d.frames} images)` : `colour <b>unclear</b>${d.problem ? ' (' + esc(d.problem) + ')' : ''}`;
+  let html = `<b>Colour switch.</b> Red cube: ${which('red')}. Blue, yellow or unclear: ${which('other')}.`;
+  if (p.policy_on && p.switch) html += `<br>This run: ${seen(p.switch)}, so ${which(p.switch.policy)} runs.`;
+  else if (p.policy_on && p.active) html += `<br>This run: ${which(p.active === 'red' ? 'red' : 'other')} runs (started outside this page: the camera was not asked).`;
+  else if (p.switch_now) html += `<br>The workspace camera shows now: ${seen(p.switch_now)}. Start policy looks again and would start ${which(p.switch_now.policy)} for this picture.`;
+  else if (p.node_ready) html += '<br>No workspace camera image yet. Without one, Start policy starts the all-colour policy.';
+  if (!p.policy_on && p.switch) html += `<br>Last start: ${seen(p.switch)}, ${which(p.switch.policy)}.`;
+  return html;
 }
 function renderPolicy(s) {
   const was = polHave; polHave = (s.features || []).includes('inference');
@@ -1485,8 +1534,8 @@ function renderPolicy(s) {
   const v = p.running ? polView(p, polRobot) : null;
   if (v) pill($('pol-pill'), v.pill, v.pillC); else if (ext) pill($('pol-pill'), 'Running in a terminal', 'warn'); else if (failedExit) pill($('pol-pill'), 'Stopped with an error', 'bad'); else pill($('pol-pill'), 'Stopped', '');
   const sel = polSel(), chosen = !!(sel.run && sel.ckpt);
-  if (p.running && p.run && (sel.run !== p.run || sel.ckpt !== p.ckpt)) fillPolicies();   // show what is loaded
-  $('pol-run').disabled = $('pol-ckpt').disabled = p.running;
+  if (p.running && p.run && (sel.run !== p.run || sel.ckpt !== p.ckpt || $('pol-sw').checked !== !!p.red_run || (p.red_run && ($('pol-red-run').value !== p.red_run || $('pol-red-ckpt').value !== p.red_ckpt)))) fillPolicies();   // show what is loaded
+  $('pol-run').disabled = $('pol-ckpt').disabled = $('pol-sw').disabled = $('pol-red-run').disabled = $('pol-red-ckpt').disabled = p.running;
   $('pol-preview').disabled = $('pol-live').disabled = p.running || ext || other || !chosen;
   $('pol-stop').disabled = !p.running || p.stopping;
   const haveMover = (s.features || []).includes('mover'), pc = $('pol-center');
@@ -1516,6 +1565,7 @@ function renderPolicy(s) {
     if (p.policy_on && p.slow) notes += W('warn', `The policy needed more than 0.2 s for a step ${p.slow} time${p.slow === 1 ? '' : 's'} since it was started. The graphics card is busy or too slow for this policy; the motion will stall.`);
     if (p.init.startsWith('failed')) notes += W('warn', 'The arm did not reach ' + polInitWhat(p) + ': ' + esc(p.init.slice(8)) + '.');
     if (p.init === 'done' && !p.policy_on) notes += W('warn', 'The arm is at ' + polInitWhat(p) + '.').replace('note warn', 'note" style="background:var(--ok-bg); color:var(--ok)');
+    if (p.red_run) notes += `<div class="note" style="border:1px solid var(--line)">${polSwitchNote(p)}</div>`;
     if (!p.preview && s.disk_free_gb < 20) notes += W('warn', `Only ${s.disk_free_gb} GB of disk space left, and a running policy logs about 1.4 GB per minute.`);
   } else {
     if (ext) notes += W('warn', 'A policy launch is running in a terminal outside this page. Stop it there (Ctrl-C) before starting one here.');
@@ -1535,7 +1585,8 @@ async function loadEval() {
   if (!evHave) return;
   try { const r = await fetch('/api/eval', {cache: 'no-store'}); if (r.ok) { EVL = await r.json(); renderEvalLists(); } } catch (e) {}
 }
-const evShort = t => esc((t.run || '').replace(/^(\d{8}-\d{6})_.*/, '$1')) + ' · ' + esc((t.ckpt || '').replace(/^checkpoints\//, '').replace(/\.pth$/, ''));
+const evShort = t => esc((t.run || '').replace(/^(\d{8}-\d{6})_.*/, '$1')) + ' · ' + esc((t.ckpt || '').replace(/^checkpoints\//, '').replace(/\.pth$/, ''))
+  + (t.colour_switch ? ` <span class="muted" title="Started by the colour switch: the camera saw ${esc(t.colour_switch.colour || 'no clear colour')}, so the ${t.colour_switch.policy === 'red' ? 'red' : 'all-colour'} policy ran.">· switch: ${esc(t.colour_switch.colour || 'unclear')}</span>` : '');
 const evEnd = t => esc((EV && EV.end_reasons[t.end_reason]) || t.end_reason || '');
 const evCounting = t => !t.live && !!(t.detection && t.detection.state === 'running');   // no live count: wait for the count from the video
 const evDiffer = t => !!(t.live && t.detection && t.detection.state === 'done' && !t.detection.problem && t.detection.placed.length !== t.live.placed.length);
