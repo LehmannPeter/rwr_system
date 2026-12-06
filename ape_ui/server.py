@@ -87,6 +87,11 @@ COIL_ADJUST_FILE = Path(os.environ.get("APE_COIL_ADJUST_FILE", Path.home() / ".r
 SETTINGS_FILE = Path(os.environ.get("APE_SETTINGS_FILE", Path.home() / ".ros" / "ape_ui_settings.json"))
 HAND_SETTLE_S = 1.0  # "Start teleop + recording": time for the fingers to reach the glove pose before the arm and the recording start
 CENTER_POS = (0.45, 0.0, 0.40)  # must match the teleop node's center_position parameter
+# Open hand for the next policy run (2026-12-06): Move to center also opens the hand and, while a live policy launch
+# is up, keeps it powered and open until Start policy, at most HAND_OPEN_HOLD_S. Without it every run started with the
+# hand wherever it went limp after the last run (closure 0.12-0.52), unlike the demos, which start open.
+INFERENCE_CFG = HERE.parent / "experiments" / "cfgs" / "inference_config_cube_sorting.yaml"
+HAND_OPEN_HOLD_S = 120.0   # motor cooling: never hold the hand open longer than this without a policy start
 # Drop poses: mean measured hand position at the release over each colour's surface (arena pose a0, s02-s20),
 # 4 cm higher, with the center pose's orientation. Must match the teleop node's drop_<colour>_position + drop_raise.
 DROP_RAISE_M = 0.0   # 4 cm until 2026-12-01; now the mean release height itself
@@ -598,6 +603,7 @@ class RosMonitor:
         self._srv_types = {}
         self._policy_pub = None
         self._task_pub = None
+        self._hand_pub = None
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
@@ -763,6 +769,8 @@ class RosMonitor:
             self._policy_pub = node.create_publisher(String, POLICY_COMMAND_TOPIC, 10)
             # target-colour command (bonus subtask): only published while the Target panel is on
             self._task_pub = node.create_publisher(String, target.topic, 10)
+            self._Float32MultiArray = Float32MultiArray
+            self._hand_pub = node.create_publisher(Float32MultiArray, f"/{SIDE}/hand/policy_output", 1)   # open hand only
             node.create_timer(0.2, self.publish_target)
             from rclpy.qos import QoSProfile, ReliabilityPolicy
             from sensor_msgs.msg import Image
@@ -1008,6 +1016,15 @@ class RosMonitor:
         msg.data = text
         self._policy_pub.publish(msg)
 
+    def hand_command(self, values):
+        """Send one hand pose (joint angles, rad) to the ORCA hand node, as the policy does. False without ROS."""
+        if self._hand_pub is None:
+            return False
+        msg = self._Float32MultiArray()
+        msg.data = [float(v) for v in values]
+        self._hand_pub.publish(msg)
+        return True
+
     def publish_target(self):
         """Publish the Target panel's command (5 times per second and after every change); nothing while it is off."""
         text = target.message()
@@ -1109,6 +1126,7 @@ class Operate:
         self.dataset = None
         self.relax_after_start = False
         self.move_check = None
+        self.hand_open_until = None   # while Move to center holds the hand open for the next policy run
         self._lock = threading.Lock()
         # where the arm goes after "Stop recording and pause": off | center | start | drop_<colour> | drop_label
         # (drop_label: the drop pose of the demo's Cube colour label, sent by the page with the stop)
@@ -1177,10 +1195,15 @@ class Operate:
                     self.relax_after_start = False
                     if not monitor.commands_flowing and not monitor.hand_following:
                         self._torque(False)
+                hold = getattr(self, "hand_open_until", None)
+                if hold and (inference.policy_on or time.time() > hold or not inference.running):
+                    self.hand_open_until = None   # the policy took over, or nobody started it: relax as before
+                    if not inference.policy_on and not monitor.teleop_running and not monitor.hand_following:
+                        self._torque(False)
                 check = getattr(self, "move_check", None)
                 if check and time.time() > check[0] + 3.0:   # the move is over and the arm has settled
                     self.move_check = None
-                    if not monitor.teleop_running and not monitor.hand_following:
+                    if not monitor.teleop_running and not monitor.hand_following and not getattr(self, "hand_open_until", None):
                         self._torque(False)
                     arm, goal = monitor.tele.get("arm"), check[2]   # the true goal, not the (corrected) command
                     if arm and goal:
@@ -1240,6 +1263,7 @@ class Operate:
         if not monitor.ready("resume") and not monitor.ready("hand_follow"):
             raise ControlError("Neither arm teleop nor hand tracking is available. Start the launch first.")
         self.relax_after_start = False
+        self.hand_open_until = None   # teleop drives the hand now
         note = self._torque(True)   # the hand is only powered while teleop runs or the arm moves to a pose
         if note:
             notes.append(note)
@@ -1310,6 +1334,7 @@ class Operate:
             raise ControlError(f"The {what} is {dist * 100:.0f} cm away, more than the {MAX_MOVE_M * 100:.0f} cm limit. Bring the arm closer first.")
         started = _ensure_mover(key)
         self.relax_after_start = False
+        self.hand_open_until = None
         self._torque(True)   # keep the fingers from flopping while the arm moves
         ok, msg = monitor.call(key)
         end = time.time() + 5.0
@@ -1343,7 +1368,26 @@ class Operate:
         return [float(v) for v in CENTER_POS] + [float(v) for v in goal.as_quat()]
 
     def move2center(self):
-        return self._move("move2center", "center pose", CENTER_POS, self.center_pose()[3:])
+        note = self._move("move2center", "center pose", CENTER_POS, self.center_pose()[3:])
+        return note + self.open_hand(monitor.move_until)
+
+    def open_hand(self, until):
+        """Open the hand while the arm moves (until `until`, at least 1.5 s) and, if a live policy launch is up, keep it
+        powered and open until Start policy or HAND_OPEN_HOLD_S. Returns a note for the page ("" when nothing to say)."""
+        pose = hand_open_pose()
+        if pose is None or not monitor.ready("hand_torque"):
+            return ""   # no pose configured, or no hand node running: the move goes on as before
+        self._torque(True)
+        end = max(until, time.time() + 1.5)
+        if inference.running and not inference.preview:
+            self.hand_open_until = end + HAND_OPEN_HOLD_S
+
+        def send():
+            while time.time() < end and not inference.policy_on:
+                monitor.hand_command(pose)
+                time.sleep(0.1)
+        threading.Thread(target=send, daemon=True).start()
+        return " The hand opens" + (f" and stays open until Start policy (at most {HAND_OPEN_HOLD_S / 60:.0f} min)." if getattr(self, "hand_open_until", None) else ".")
 
     def move2drop(self, colour):
         """Smooth move to the drop pose of one cube colour: hand horizontal, turned to the mean release heading."""
@@ -2211,6 +2255,16 @@ def _relax_after_policy():
         operate._torque(False)
 
 
+def hand_open_pose():
+    """The open hand pose (17 joint angles, rad) from the inference config, read fresh each time; None if not set."""
+    try:
+        import yaml
+        pose = (yaml.safe_load(INFERENCE_CFG.read_text()) or {}).get("hand_open_pose")
+    except Exception:
+        return None
+    return [float(v) for v in pose] if pose and len(pose) == 17 else None
+
+
 def policy_uses_target(run):
     """True if the run was trained with task_command.enabled (rwr_il)."""
     return bool(next((r for r in policies.list_runs() if r["name"] == run), {}).get("task_command"))
@@ -2271,7 +2325,8 @@ def policy_command(action, override=False):
             raise ControlError(f"The center pose is {dist * 100:.0f} cm away, more than the {MAX_MOVE_M * 100:.0f} cm limit. Bring the arm closer first.")
         inference.ask_init()
         monitor.policy_command("init_arm")
-        return f"The arm is moving to the center pose: {dist * 100:.0f} cm, about {max(1, round(dist / 0.02))} s."
+        seconds = max(1, round(dist / 0.02))
+        return f"The arm is moving to the center pose: {dist * 100:.0f} cm, about {seconds} s." + operate.open_hand(time.time() + seconds)
     if not inference.preview:
         _station_guard("a live policy run")
     run, ckpt, decision = inference.run, inference.ckpt, None
@@ -2290,6 +2345,7 @@ def policy_command(action, override=False):
         if failed and not override:
             raise ControlError("Not started, because a check failed" + (f" for {run}" if decision else "") + ": " + "; ".join(failed) + ". Fix it, or confirm in the page that you want to run anyway.")
         operate.relax_after_start = False
+        operate.hand_open_until = None   # the policy takes the open hand over
         note = operate._torque(True)   # the fingers need power to follow the policy
     if not inference.preview:   # a preview moves nothing, so there is nothing to evaluate
         try:   # recording begins before the policy does, so the first moment is in it; it never keeps the policy from starting

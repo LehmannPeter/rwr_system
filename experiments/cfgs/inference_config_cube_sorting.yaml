@@ -16,3 +16,10 @@ actions:
     topic: /right/arm/end_effector_pose_cmd
   actions_hand:
     topic: /right/hand/policy_output
+
+# Open hand for the next policy run (2026-12-06), used by APE (ape_ui/server.py, hand_open_pose()), not by the
+# inference node: Move to center (Operate card or policy card) also sends this pose (17 joint angles, rad, policy
+# action order) to the ORCA hand and, with a live policy launch up, keeps the hand powered and open until Start policy
+# (at most 2 min). Values: per-joint median of the policies' hand actions at their most open (lowest 5 % of mean
+# closure), 41.7k logged steps of evaluation runs of 3-6 Dec. Remove the line to switch it off (read fresh each move).
+hand_open_pose: [0.133, -0.629, 0.377, 0.559, 0.521, 0.014, -0.132, 0.366, -0.056, -0.144, 0.436, 0.111, -0.015, 0.281, -0.006, 0.264, 0.038]
