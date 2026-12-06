@@ -28,6 +28,7 @@ install(PROGRAMS
   calibrate_camera_pose.py
   calibrate_franka_load.py
   run_teleop_rokoko.py
+  ros1_impedance_relay.py
   gesture_runner.py
   keyboard_runner.py
   run_keyboard_teleop_franka.py
