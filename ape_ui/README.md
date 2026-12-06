@@ -410,6 +410,14 @@ For the graded runs under the rules update of 2026-12-06: each subtask is six 30
 number of relocations. The TA places the cube, the team starts the policy (about 10 s of preparation), then the TA
 starts the 30 s clock. Code: `demo_day.py` (no ROS) and its part of `server.py`; test: `tests/test_demo_day.py`.
 
+**A separate APE.** This version lives on branch `demo-day` in its own checkout, `~/Projects/rwr_system_demo`, and
+runs on port 8766: `~/Projects/rwr_system_demo/ape_ui/run_demo.sh` (log in `~/rwr_humble_ws/logs/ape_demo_*.log`),
+then http://localhost:8766. Its page header says *Demo day version*. It shares the workspace with the normal APE
+(policies, `data/eval`, settings) and uses the ROS code of the main checkout (`~/rwr_humble_ws/src/rwr_system`), so
+only APE itself differs. **Run only one APE at a time**: both drive the same station (policy launch, arm mover, NUC
+session), and the normal APE's background encoding would run during the demo runs. Port 8766 is also the port
+APE's test servers use; while the demo APE runs, start test servers on another port.
+
 - **Demo mode on/off** (button in the card header). While it is on, background encoding and copying wait.
 - **Subtask** 2.1 / 2.2 / 2.3, each with its own **policy and checkpoint** (chosen on the day, saved in
   `<workspace>/work/demo_day.json`), for 2.2 also the red policy of the colour switch, and the **start pose**
