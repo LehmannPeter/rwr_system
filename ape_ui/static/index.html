@@ -97,6 +97,11 @@ details > summary { cursor: pointer; color: var(--muted); font-size: 14px; margi
 .op-state.ok { color: var(--ok); } .op-state.rec { color: var(--bad); } .op-state.warn { color: var(--warn); } .op-state.idle { color: var(--idle); }
 .op-timer { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 2px; }
 button.big-btn { font-size: 18px; padding: 14px 22px; min-width: 210px; }
+body.dd-mode .dd-hideable { display: none !important; }   /* Demo day: other cards hidden (Show hidden cards brings them back) */
+.dd-count { text-align: center; border: 2px solid var(--line); border-radius: 12px; padding: 6px 18px; min-width: 150px; }
+.dd-count .n { font-size: 84px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.dd-count .l { font-size: 13px; color: var(--muted); font-weight: 600; }
+.dd-count.live { border-color: var(--bad); } .dd-count.live .n { color: var(--bad); }
 button.rec { background: var(--bad); border-color: var(--bad); color: #fff; }
 .toggles { display: grid; gap: 8px; margin-top: 4px; }
 .toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 11px; }
@@ -224,7 +229,8 @@ input[type=range] { width: 100%; }
   <section class="card" id="dd-card" hidden style="margin-bottom:16px">
     <div class="row head">
       <div class="row"><h2>Demo day</h2><span class="pill" id="dd-pill">Off</span></div>
-      <div class="row"><button id="dd-on" title="Demo mode: the card below runs graded runs. While it is on, background encoding and copying wait.">Demo mode on</button></div>
+      <div class="row"><button id="dd-showall" hidden title="In demo mode only this card, the arm status, the Franka controller (1) and the Live view are shown. This brings every other card back, and hides them again.">Show hidden cards</button>
+        <button id="dd-on" title="Demo mode: the card below runs graded runs. While it is on, background encoding and copying wait.">Demo mode on</button></div>
     </div>
     <div id="dd-body" hidden>
       <div class="row" style="flex-wrap:wrap; gap:8px 16px; margin:8px 0">
@@ -247,9 +253,12 @@ input[type=range] { width: 100%; }
       </div>
       <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:16px; margin-top:12px">
         <div>
-          <div class="op-state idle" id="dd-state"></div>
-          <div class="op-timer" id="dd-timer"></div>
+          <div class="row" style="justify-content:space-between; align-items:flex-start; gap:12px">
+            <div><div class="op-state idle" id="dd-state"></div><div class="op-timer" id="dd-timer"></div></div>
+            <div class="dd-count" id="dd-count" title="Cubes the live count saw placed inside the TA's 30 s (from the TA clock mark; without a mark, the first 30 s). The TA's count is what is graded."><div class="n" id="dd-count-n">–</div><div class="l" id="dd-count-l">live count</div></div>
+          </div>
           <div id="dd-sub" style="font-size:15px; margin-top:4px"></div>
+          <div class="muted" id="dd-hand" style="margin-top:4px"></div>
           <div class="row" style="flex-wrap:wrap; gap:8px; margin-top:12px">
             <button class="big-btn" id="dd-center">Move to center</button>
             <button class="big-btn" id="dd-drop">Move to red drop pose</button>
@@ -272,6 +281,8 @@ input[type=range] { width: 100%; }
       <p class="sub-h" style="margin:16px 0 4px" id="dd-score-h"></p>
       <div class="scroll"><table class="t" id="dd-runs"></table></div>
       <div class="row" style="margin-top:6px; gap:10px"><button id="dd-new">New series for this subtask</button><span class="muted" id="dd-msg"></span></div>
+      <div id="dd-slot-target" hidden style="margin-top:12px"></div>
+      <details id="dd-more" style="margin-top:12px"><summary>Prediction time and policy log</summary><div id="dd-slot-lat"></div><div id="dd-slot-log"></div></details>
     </div>
   </section>
   <div class="cols">
@@ -2067,6 +2078,29 @@ $('dd-runs').addEventListener('click', e => {
   if (confirm(`Take run ${t.dataset.n} out of this series (for example a false start)? It is kept in the archive.`)) ddAct('run', {subtask: DD.subtask, n: Number(t.dataset.n), remove: true});
 });
 const ddFmt = s => s == null ? '' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+// Demo mode layout: other cards hidden (one button brings them back); the Target panel (2.3), Prediction time and the
+// policy log are moved into this card, and back to their places when demo mode is off or the hidden cards are shown.
+const DDMOVE = [['op-target', 'dd-slot-target'], ['pol-lat', 'dd-slot-lat'], ['inference-details', 'dd-slot-log']], ddHome = {};
+let ddMarked = false;
+function ddLayout(on) {
+  if (!ddMarked) {
+    ddMarked = true;
+    [$('op-card'), $('recording-pill') && $('recording-pill').closest('section'), $('job-pill') && $('job-pill').closest('section'), $('pol-card'), $('ev-card')]
+      .forEach(el => el && el.classList.add('dd-hideable'));
+  }
+  const showAll = stored('dd_showall') === '1', mode = !!on && !showAll;
+  document.body.classList.toggle('dd-mode', mode);
+  $('dd-showall').hidden = !on; $('dd-showall').textContent = showAll ? 'Hide other cards' : 'Show hidden cards';
+  for (const [id, slot] of DDMOVE) {
+    const el = $(id); if (!el) continue;
+    if (!ddHome[id]) { ddHome[id] = document.createComment('demo day: home of ' + id); el.parentNode.insertBefore(ddHome[id], el); }
+    if (mode) { if (el.parentNode !== $(slot)) $(slot).appendChild(el); }
+    else if (el.parentNode !== ddHome[id].parentNode) ddHome[id].parentNode.insertBefore(el, ddHome[id].nextSibling);
+  }
+  $('dd-slot-target').hidden = !mode || !DD || DD.subtask !== '2.3';
+  $('dd-more').hidden = !mode;
+}
+$('dd-showall').onclick = () => { store('dd_showall', stored('dd_showall') === '1' ? '' : '1'); if (DD) ddLayout(DD.on); };
 function renderDemo(s) {
   const was = ddHave; ddHave = (s.features || []).includes('demo');
   $('dd-card').hidden = !ddHave; if (!ddHave) return;
@@ -2075,6 +2109,7 @@ function renderDemo(s) {
   if (!was || first) ddLoadPolicies();
   $('dd-on').textContent = DD.on ? 'Demo mode off' : 'Demo mode on'; $('dd-on').className = DD.on ? '' : 'primary';
   $('dd-body').hidden = !DD.on;
+  ddLayout(DD.on);
   const inf = s.procs.inference || {}, cur = DD.current, live = inf.running && !inf.preview;
   pill($('dd-pill'), !DD.on ? 'Off' : cur ? `Run ${cur.n} going` : 'On', !DD.on ? '' : cur ? 'bad busy' : 'ok');
   if (!DD.on) return;
@@ -2098,7 +2133,7 @@ function renderDemo(s) {
     const seen = cur.colour ? `${cur.colour} cube → ${cur.run}` : `policy ${cur.run}`;
     const ta = cur.ta_at_s == null ? `<b>Press TA clock started</b> when the TA starts the clock. Without it the policy stops after ${DD.max_run_s} s.`
       : cur.ta_left_s > 0 ? `TA clock: <b>${cur.ta_left_s.toFixed(0)} s left</b>.` : `TA's 30 s are over: the policy stops ${DD.margin_s} s after.`;
-    sub = `${esc(seen)}<br>${ta}<br>Live count in the TA's 30 s: <b>${cur.counted}</b>`;
+    sub = `${esc(seen)}<br>${ta}`;
   } else if (!inf.running) { state = 'Start the launch'; sub = 'Choose the subtask and its policy, then press Start launch.'; }
   else if (inf.preview) { state = 'Preview launch running'; cls = 'warn'; sub = 'Stop it and press Start launch: a preview sends nothing to the arm.'; }
   else if (!inf.node_ready) { state = 'Loading the policy…'; cls = 'warn'; }
@@ -2110,6 +2145,12 @@ function renderDemo(s) {
   }
   if (DD.message && !cur) sub += `<br><span class="muted">${esc(DD.message)}</span>`;
   $('dd-state').textContent = state; $('dd-state').className = 'op-state ' + cls; $('dd-timer').textContent = timer; $('dd-sub').innerHTML = sub;
+  const last = (DD.runs[DD.subtask] || []).slice(-1)[0], cnt = cur ? cur.counted : last ? last.counted : null;
+  $('dd-count-n').textContent = cnt == null ? '–' : cnt;
+  $('dd-count-l').textContent = cur ? `live count · run ${cur.n}` : last ? `live count · run ${last.n} (ended)` : 'live count';
+  $('dd-count').className = 'dd-count' + (cur ? ' live' : '');
+  const op = s.operate || {};
+  $('dd-hand').textContent = !inf.running ? '' : `Hand motors: ${op.torque ? 'on' : 'off'}` + (op.moving ? ` (arm moving to the ${op.moving})` : inf.policy_on ? ' (policy running)' : '');
   const moving = !!(s.operate && s.operate.moving) || inf.init === 'moving';
   $('dd-start').disabled = !live || !inf.node_ready || !!inf.policy_on || !!cur || moving;
   $('dd-ta').disabled = !cur; $('dd-stop').disabled = !inf.policy_on && !cur;

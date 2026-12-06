@@ -440,8 +440,15 @@ APE's test servers use; while the demo APE runs, start test servers on another p
 - **Scoreboard:** per subtask, the runs with cube colour, policy, when the TA clock was marked, the live count inside
   the TA's 30 s, the **official** count (typed in from the TA) and a note, and the median (official where entered,
   else live). ✕ takes a run out of the series (kept in the archive), *New series* starts the six runs again.
-- **Open point (2026-12-06):** the inference node opens the hand before the first step only after `init_arm`
-  (another session's change of the same day); the card's moves use the arm mover, so demo runs do not get it yet.
+- **Hand motors** (since 2026-12-06): on while the arm moves to a pose (the hand opens during *Move to center* and
+  *Move to red drop pose*) and while a policy runs; off about 3 s after a move has settled and after a run. In demo
+  mode there is no 2-minute hold of the open hand before *Start run* (person's decision). The card shows the state.
+- **Live count:** the large number next to the timer: placements inside the TA's 30 s of the run going on, or of the
+  last run.
+- **Layout in demo mode:** only this card, the arm status, *1 · Franka controller* and the Live view are shown (the
+  Live view's white floor outline shows where the arena is). *Show hidden cards* brings back every other card
+  (Operate, 2, 3, 4, 5) and hides them again. The Target panel (shown for subtask 2.3), *Prediction time* and the
+  policy *Log* are moved into this card while the other cards are hidden.
 
 ## Franka end-effector settings (red box)
 

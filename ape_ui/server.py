@@ -1381,7 +1381,9 @@ class Operate:
             return ""   # no pose configured, or no hand node running: the move goes on as before
         self._torque(True)
         end = max(until, time.time() + 1.5)
-        if inference.running and not inference.preview:
+        # Demo mode: no hold. The hand motors are on only while the arm moves to a pose or a policy runs (person's
+        # decision 2026-12-06), so the hand opens during the move and relaxes about 3 s after the arm has settled.
+        if inference.running and not inference.preview and not demo.on:
             self.hand_open_until = end + HAND_OPEN_HOLD_S
 
         def send():

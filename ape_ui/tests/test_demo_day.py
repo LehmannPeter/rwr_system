@@ -185,6 +185,23 @@ def test_server_flow(S):
             pre = {i["title"]: i for i in st()["demo"]["preflight"]}
             assert pre["Station check"]["status"] == "warn" and "Retargeter" in pre["Station check"]["text"]
 
+            # hand torque in demo mode: the hand opens with the move, but is not held open afterwards (no hold)
+            saved = (S.monitor.ready, S.monitor.call, S.monitor.hand_command)
+            S.monitor.ready, S.monitor.call, S.monitor.hand_command = (lambda key: True), (lambda *a, **k: (True, "")), (lambda v: True)
+            try:
+                if S.hand_open_pose() is not None:
+                    S.operate.hand_open_until = None
+                    S.operate.open_hand(time.time())
+                    assert S.operate.hand_open_until is None and S.operate.torque   # on for the move, no hold
+                    S.demo.on = False
+                    S.operate.open_hand(time.time())
+                    assert S.operate.hand_open_until is not None   # outside demo mode the hold stays as it was
+                    S.operate.hand_open_until = None
+                    S.demo.on = True
+            finally:
+                S.monitor.ready, S.monitor.call, S.monitor.hand_command = saved
+                S.demo.on = True
+
             # run 1: red cube -> red policy; TA clock; APE stops it 30 s (here 1 s) + margin after the mark
             D.TA_SECONDS = 1.0
             post("/api/demo/settings", {"margin_s": 0.5})
