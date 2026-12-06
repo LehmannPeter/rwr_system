@@ -109,11 +109,11 @@ before any *Clear*.
       `--- exit` lines, minus the time it was suspended).
 - [ ] *View* on a demo right after its save (before it is encoded): it plays; the frame counter runs at about 30 per
       second of recording.
-- [ ] **Stream gaps with and without encoding.** Restart APE with encoding allowed during recordings:
-      `APE_ENCODE_WHILE_RECORDING=1 ~/Projects/rwr_system/ape_ui/run.sh` (ask the person first: a restart stops
-      APE's launches). Record 3 more demos of the same length in the same session, each started while the previous one
-      is still *encoding* (a policy must not run). Then restart APE normally (without the variable). Compare the
-      largest gap per stream of the two groups:
+- [ ] **Stream gaps with and without encoding.** Since 2026-12-03 encoding runs during recordings by default; for
+      the held group, restart APE with `APE_ENCODE_WHILE_RECORDING=0 ~/Projects/rwr_system/ape_ui/run.sh` (ask the
+      person first: a restart stops APE's launches) and record 3 demos. Then restart APE normally (without the
+      variable) and record 3 more demos of the same length in the same session, each started while the previous one
+      is still *encoding* (a policy must not run). Compare the largest gap per stream of the two groups:
       `python3 -c "import json,glob,sys; [print(f.split('/')[-2], {k.split('/')[-1] if 'color' not in k else k.split('/')[1]: round(v['max_gap_s'],3) for k,v in json.load(open(f))['streams'].items()}) for f in sorted(glob.glob(sys.argv[1]+'/*/summary.json'))]" ~/rwr_humble_ws/work/ape_previews/s92_<date>_test`
       Report both groups' numbers per stream (the first 3 demos: encoding held; the last 3: encoding running).
 - [ ] Start a policy in preview (card 4) while a demo is being encoded: the info line says "Background encoding

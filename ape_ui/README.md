@@ -191,10 +191,11 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      is left to encode, each raw file is checked (`experiments/scripts/inspect_demonstration.py`: required streams,
      gaps, timing, trajectory plot). Encoding comes first because the transfer needs it. Nothing runs while a policy
      runs or an evaluation is recorded (an encode in progress is stopped and redone later), nor while a card-3 job
-     runs. While a demo is being recorded, reviewed or saved, the running encode or check is suspended (it holds
-     right before the logger starts) and continues right after the save or discard, so its CPU and disk use cannot
-     add stream gaps (gaps of 0.1–1.8 s were seen in s04 without any encoding). `APE_ENCODE_WHILE_RECORDING=1` turns
-     the hold off, only to measure its effect (`TEST_VIDEO_ARCHIVE.md`, section 9). A demo whose encoding failed is shown as *encoding failed* and not retried in the background (the next
+     runs. Since 2026-12-03 encoding, copying and checking also go on while a demo is recorded, reviewed or saved
+     (the team saw no CPU problem, and raw files waiting for a pause filled the disk). `APE_ENCODE_WHILE_RECORDING=0`
+     brings back the old hold: the running task is suspended right before the logger starts and continues right
+     after the save or discard (gaps of 0.1–1.8 s were seen in s04 and s10 with no encoding running, so the hold
+     does not prevent them). A demo whose encoding failed is shown as *encoding failed* and not retried in the background (the next
      transfer tries again). The logger saves each demo as `<name>.h5.part` and renames it when complete, so a
      half-written file is never read. Log: `~/rwr_humble_ws/work/ape_background.log`. Not yet measured on a real
      recording.

@@ -14,9 +14,10 @@ priority. Starts the full transfer (card 3) when it is asked for.
   (request_copy()), so the merge there leaves it out of dataset versions.
 - Nothing runs while a policy runs or an evaluation records (a running encode is stopped and redone later), nor while
   a card-3 job (transfer, clear, evaluation upload) runs.
-- While a demo is being recorded, reviewed or saved, the running task is suspended (SIGSTOP) and continued (SIGCONT)
-  right after the save or discard, so its CPU and disk use cannot add stream gaps to the recording. Tests of that
-  effect: APE_ENCODE_WHILE_RECORDING=1 turns this off. The transfer job encodes whatever is still missing itself.
+- Encoding, copying and checking go on while a demo is recorded, reviewed or saved (default since 2026-12-03: the
+  team saw no CPU problem, and raw files waiting for a pause fill the disk). APE_ENCODE_WHILE_RECORDING=0 brings back
+  the old hold: the running task is suspended (SIGSTOP) during the recording and continued (SIGCONT) right after the
+  save or discard. The transfer job encodes whatever is still missing itself.
 - A demo whose encoding failed is not retried here (the next transfer retries it); one whose check crashed neither.
 - Encoding progress is in data/archive/<session>/.<demo>.progress.json (written by encode_archive.py, whoever runs it).
 """
