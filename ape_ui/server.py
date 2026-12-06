@@ -1471,7 +1471,7 @@ class Operate:
                 raise ControlError(str(exc))
             self.rec_starting = True   # background encoding holds from here, before the logger starts
             try:
-                if not os.environ.get("APE_ENCODE_WHILE_RECORDING") == "1":
+                if os.environ.get("APE_ENCODE_WHILE_RECORDING") == "0":   # the old hold; off by default since 2026-12-03
                     bg.suspend_now()
                 ok, _ = monitor.call("rec_start")
                 if not ok:
@@ -1911,8 +1911,10 @@ def _background_paused():
 
 
 def _background_hold():
-    """Why the background task must wait right now ("" = it may run): a demo is being recorded, reviewed or saved."""
-    if os.environ.get("APE_ENCODE_WHILE_RECORDING") == "1":   # only for measuring the effect on stream gaps
+    """Why the background task must wait right now ("" = it may run): a demo is being recorded, reviewed or saved.
+    Since 2026-12-03 it never waits for a recording (the team saw no CPU problem, and the disk fills up when raw files
+    wait); APE_ENCODE_WHILE_RECORDING=0 brings the hold back."""
+    if os.environ.get("APE_ENCODE_WHILE_RECORDING") != "0":
         return ""
     return "a demo is being recorded" if operate.rec in ("recording", "review", "saving") or operate.rec_starting else ""
 
