@@ -220,6 +220,60 @@ input[type=range] { width: 100%; }
 </header>
 
 <main>
+  <!-- Demo day card (demo_day.py, since 2026-12-06): graded runs, six 30 s runs per subtask, median. Hidden until the server has it. -->
+  <section class="card" id="dd-card" hidden style="margin-bottom:16px">
+    <div class="row head">
+      <div class="row"><h2>Demo day</h2><span class="pill" id="dd-pill">Off</span></div>
+      <div class="row"><button id="dd-on" title="Demo mode: the card below runs graded runs. While it is on, background encoding and copying wait.">Demo mode on</button></div>
+    </div>
+    <div id="dd-body" hidden>
+      <div class="row" style="flex-wrap:wrap; gap:8px 16px; margin:8px 0">
+        <span class="row" id="dd-subtasks" style="gap:6px"></span>
+        <label>Controller <select id="dd-ctrl"></select></label>
+        <span class="row" id="dd-relay-box" hidden style="gap:8px"><button id="dd-relay">Start relay</button><span class="muted" id="dd-relay-st"></span></span>
+      </div>
+      <div class="muted" id="dd-ctrl-help" hidden style="margin-bottom:8px">ROS 1 impedance controller (<code>experiments/ROS1_IMPEDANCE.md</code>): on the NUC stop multipanda, then start the ROS 1 controller, <code>franka_relay_fast.py</code> and the bridge (three terminals, as in that file). Then press <b>Start relay</b> here. APE cannot read the robot mode or the end-effector settings from this controller: it only sees that the arm pose arrives. Watch Franka Desk for reflexes.</div>
+      <div class="row" style="flex-wrap:wrap; gap:6px 14px">
+        <label>Policy <select id="dd-run" style="max-width:300px"></select></label>
+        <label>Checkpoint <select id="dd-ckpt" style="max-width:200px"></select></label>
+        <span class="row" id="dd-red" hidden style="gap:6px 14px">for a red cube <label>Policy <select id="dd-red-run" style="max-width:300px"></select></label>
+          <label>Checkpoint <select id="dd-red-ckpt" style="max-width:200px"></select></label></span>
+        <label>Start pose <select id="dd-pose"></select></label>
+      </div>
+      <div class="row" style="margin-top:8px; gap:8px; flex-wrap:wrap">
+        <button class="rec" id="dd-launch" title="Starts the policy launch LIVE with the policy chosen above (the cameras, the ORCA hand: it moves to neutral). Failed checks do not block it.">Start launch</button>
+        <button class="danger" id="dd-launch-stop">Stop launch</button>
+        <span class="muted" id="dd-launch-st"></span>
+      </div>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:16px; margin-top:12px">
+        <div>
+          <div class="op-state idle" id="dd-state"></div>
+          <div class="op-timer" id="dd-timer"></div>
+          <div id="dd-sub" style="font-size:15px; margin-top:4px"></div>
+          <div class="row" style="flex-wrap:wrap; gap:8px; margin-top:12px">
+            <button class="big-btn" id="dd-center">Move to center</button>
+            <button class="big-btn" id="dd-drop">Move to red drop pose</button>
+          </div>
+          <div class="row" style="flex-wrap:wrap; gap:8px; margin-top:8px">
+            <button class="primary big-btn" id="dd-start">Start run</button>
+            <button class="big-btn" id="dd-ta" title="Press when the TA starts the 30 s clock. The policy stops by itself 30 s later (plus the margin below).">TA clock started</button>
+            <button class="rec big-btn" id="dd-stop">Stop run</button>
+          </div>
+          <div class="row muted" style="gap:14px; margin-top:8px; flex-wrap:wrap">
+            <label>Stop <input type="number" id="dd-margin" min="0" max="30" step="0.5" style="width:58px"> s after the TA's 30 s</label>
+            <label>Without a TA mark, stop after <input type="number" id="dd-max" min="10" max="600" step="1" style="width:64px"> s</label>
+          </div>
+        </div>
+        <div>
+          <p class="sub-h">Checks (shown only: nothing here blocks a run)</p>
+          <table class="t" id="dd-pre"></table>
+        </div>
+      </div>
+      <p class="sub-h" style="margin:16px 0 4px" id="dd-score-h"></p>
+      <div class="scroll"><table class="t" id="dd-runs"></table></div>
+      <div class="row" style="margin-top:6px; gap:10px"><button id="dd-new">New series for this subtask</button><span class="muted" id="dd-msg"></span></div>
+    </div>
+  </section>
   <div class="cols">
   <div class="col">
   <section class="card">
@@ -1832,6 +1886,7 @@ $('fc-set').onclick = async () => {
 
 function render(s) {
   $('offline').style.display = 'none';
+  try { renderDemo(s); delete document.body.dataset.demoError; } catch (e) { console.error('demo card', e); document.body.dataset.demoError = String(e && e.stack || e).slice(0, 300); }
   try { renderFrankaConfig(s); } catch (e) { console.error('franka settings box', e); }
   try { renderStation(s); } catch (e) { console.error('station check box', e); }
   try { renderRecovery(s); } catch (e) { console.error('recovery panel', e); }
@@ -1946,6 +2001,133 @@ function render(s) {
   h += check('Glove data (right wrist)', c.glove_publish_hz ? `${g.toFixed(1)} real updates/s` : 'no data', !c.glove_publish_hz ? '' : g >= 10 ? 'ok' : 'warn');
   h += check('Free disk space', s.disk_free_gb + ' GB', s.disk_free_gb < 30 ? 'bad' : s.disk_free_gb < 80 ? 'warn' : '');
   $('checks').innerHTML = h;
+}
+
+/* ---------- Demo day card (demo_day.py, since 2026-12-06) ---------- */
+let DD = null, DDPOL = {runs: []}, ddHave = false, ddRunsShown = '', ddPreShown = '', ddS = null;
+const DDCHK = {ok: ['tag-ok', 'ok'], warn: ['tag-warn', 'look at this'], bad: ['tag-bad', 'problem'], info: ['muted', 'note']};
+const ddP = () => DD ? DD.presets[DD.subtask] : {};
+const ddFocus = id => document.activeElement && document.activeElement.id === id;
+async function ddLoadPolicies() {
+  try { const r = await fetch('/api/policies', {cache: 'no-store'}); if (r.ok) { DDPOL = await r.json(); ddFill(); } } catch (e) {}
+}
+setInterval(() => { if (!document.hidden && ddHave && DD && DD.on) ddLoadPolicies(); }, 10000);
+function ddCkpts(runName) {
+  const r = DDPOL.runs.find(x => x.name === runName);
+  return r ? r.checkpoints.map(c => `<option value="${esc(c.name)}">${esc(c.name.replace(/^checkpoints\//, ''))}</option>`).join('') : '';
+}
+function ddFill() {
+  if (!DD) return;
+  const p = ddP(), runs = DDPOL.runs, none = '<option value="">choose…</option>';
+  const all = none + runs.map(x => `<option value="${esc(x.name)}">${esc(x.name)}${x.task_command ? ' (target command)' : ''}</option>`).join('');
+  const plain = none + runs.filter(x => !x.task_command).map(x => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join('');
+  const set = (id, html, value) => { const el = $(id); if (ddFocus(id)) return; setOptions(el, html); el.value = value || ''; };
+  set('dd-run', all, p.run); set('dd-ckpt', none + ddCkpts(p.run), p.ckpt);
+  set('dd-red-run', plain, p.red_run); set('dd-red-ckpt', none + ddCkpts(p.red_run), p.red_ckpt);
+  set('dd-pose', Object.entries(DD.start_poses).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join(''), p.start_pose);
+  set('dd-ctrl', Object.entries(DD.controllers).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join(''), DD.controller);
+}
+async function ddSet(body) { const r = await post('/api/demo/settings', body); if (r && !r.error) { DD = r; ddFill(); } return r; }
+function ddPreset(change) { return ddSet({preset: {subtask: DD.subtask, ...change}}); }
+const ddFirstCkpt = run => { const r = DDPOL.runs.find(x => x.name === run); return r && r.checkpoints.length ? r.checkpoints[0].name : ''; };   // best_model first
+$('dd-on').onclick = async () => { await ddSet({on: !(DD && DD.on)}); ddLoadPolicies(); };
+$('dd-run').onchange = e => ddPreset({run: e.target.value, ckpt: ddFirstCkpt(e.target.value)});
+$('dd-ckpt').onchange = e => ddPreset({ckpt: e.target.value});
+$('dd-red-run').onchange = e => ddPreset({red_run: e.target.value, red_ckpt: ddFirstCkpt(e.target.value)});
+$('dd-red-ckpt').onchange = e => ddPreset({red_ckpt: e.target.value});
+$('dd-pose').onchange = e => ddPreset({start_pose: e.target.value});
+$('dd-ctrl').onchange = e => ddSet({controller: e.target.value});
+$('dd-margin').onchange = e => ddSet({margin_s: e.target.value});
+$('dd-max').onchange = e => ddSet({max_run_s: e.target.value});
+$('dd-launch').onclick = async () => {
+  const p = ddP();
+  if (!p.run || !p.ckpt) return toast('Choose the policy and checkpoint first.');
+  if (DD.subtask === '2.2' && p.red_run && !p.red_ckpt) return toast('Choose the red policy\'s checkpoint too.');
+  if (!confirm(`Start the policy launch LIVE for subtask ${DD.subtask}?\n\n${p.run}${p.red_run ? '\nred cube: ' + p.red_run : ''}\n\nThe ORCA hand moves to neutral. Failed checks do not block it.`)) return;
+  const body = {run: p.run, ckpt: p.ckpt, preview: false, override: true};
+  if (DD.subtask === '2.2' && p.red_run) Object.assign(body, {red_run: p.red_run, red_ckpt: p.red_ckpt});
+  const r = await post('/api/inference/start', body); if (r) toast('Policy launch starting: loading the policy.', true);
+};
+$('dd-launch-stop').onclick = async () => { if (confirm('Stop the policy launch?')) await post('/api/inference/stop', {}); };
+async function ddAct(action, body) { const r = await post('/api/demo/' + action, body); if (r) { if (r.demo) DD = r.demo; if (r.note) toast(r.note, true); } return r; }
+$('dd-center').onclick = () => ddAct('move', {where: 'center'});
+$('dd-drop').onclick = () => ddAct('move', {where: 'drop_red'});
+$('dd-start').onclick = () => ddAct('start');
+$('dd-ta').onclick = () => ddAct('ta');
+$('dd-stop').onclick = () => ddAct('stop');
+$('dd-relay').onclick = () => ddAct(DD && DD.relay && DD.relay.running ? 'relay_stop' : 'relay_start');
+$('dd-new').onclick = () => { if (DD && confirm(`Start a new series of six runs for subtask ${DD.subtask}? The runs so far are kept in the archive, not deleted.`)) ddAct('new_series', {subtask: DD.subtask}); };
+$('dd-runs').addEventListener('change', e => {
+  const t = e.target, n = Number(t.dataset.n);
+  if (t.dataset.f === 'official') ddAct('run', {subtask: DD.subtask, n, official: t.value});
+  if (t.dataset.f === 'note') ddAct('run', {subtask: DD.subtask, n, note: t.value});
+});
+$('dd-runs').addEventListener('click', e => {
+  const t = e.target; if (t.dataset.f !== 'remove') return;
+  if (confirm(`Take run ${t.dataset.n} out of this series (for example a false start)? It is kept in the archive.`)) ddAct('run', {subtask: DD.subtask, n: Number(t.dataset.n), remove: true});
+});
+const ddFmt = s => s == null ? '' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+function renderDemo(s) {
+  const was = ddHave; ddHave = (s.features || []).includes('demo');
+  $('dd-card').hidden = !ddHave; if (!ddHave) return;
+  const first = !DD; DD = s.demo || DD;
+  if (!DD || DD.error) { $('dd-msg').textContent = DD && DD.error ? 'Demo day card: ' + DD.error : ''; return; }
+  if (!was || first) ddLoadPolicies();
+  $('dd-on').textContent = DD.on ? 'Demo mode off' : 'Demo mode on'; $('dd-on').className = DD.on ? '' : 'primary';
+  $('dd-body').hidden = !DD.on;
+  const inf = s.procs.inference || {}, cur = DD.current, live = inf.running && !inf.preview;
+  pill($('dd-pill'), !DD.on ? 'Off' : cur ? `Run ${cur.n} going` : 'On', !DD.on ? '' : cur ? 'bad busy' : 'ok');
+  if (!DD.on) return;
+  $('dd-subtasks').innerHTML = Object.entries(DD.subtasks).map(([k, v]) => `<button data-sub="${k}" class="${k === DD.subtask ? 'primary' : ''}" title="${esc(v)}">${k} ${esc(v.split(':')[0])}</button>`).join('');
+  $('dd-subtasks').querySelectorAll('button').forEach(b => b.onclick = () => ddSet({subtask: b.dataset.sub}).then(ddFill));
+  const p = ddP(), imp = DD.controller === 'impedance';
+  $('dd-red').hidden = DD.subtask !== '2.2';
+  $('dd-relay-box').hidden = $('dd-ctrl-help').hidden = !imp;
+  const rl = DD.relay || {};
+  $('dd-relay').textContent = rl.running ? 'Stop relay' : 'Start relay';
+  $('dd-relay-st').textContent = rl.running ? 'relay running' : rl.exit_code != null ? `relay ended (exit ${rl.exit_code})` : 'relay not running';
+  if (!ddFocus('dd-margin')) $('dd-margin').value = DD.margin_s; if (!ddFocus('dd-max')) $('dd-max').value = DD.max_run_s;
+  ddFill();
+  const mine = inf.running && inf.run === p.run && inf.ckpt === p.ckpt && (inf.red_run || '') === (DD.subtask === '2.2' ? p.red_run || '' : '');
+  $('dd-launch-st').textContent = !inf.running ? 'No policy launch.' : inf.preview ? 'A PREVIEW launch runs: nothing reaches the arm.' : (mine ? 'Live launch with this policy' : `Live launch with another policy (${inf.run})`) + (inf.node_ready ? ', loaded.' : ', loading…');
+  $('dd-launch').disabled = !!inf.running; $('dd-launch-stop').disabled = !inf.running || !!cur;
+  const n = (DD.runs[DD.subtask] || []).length, per = DD.runs_per_subtask;
+  let state, cls = 'idle', timer = '', sub = '';
+  if (cur) {
+    state = `Run ${cur.n} of ${per}: policy running`; cls = 'rec'; timer = ddFmt(cur.elapsed_s);
+    const seen = cur.colour ? `${cur.colour} cube → ${cur.run}` : `policy ${cur.run}`;
+    const ta = cur.ta_at_s == null ? `<b>Press TA clock started</b> when the TA starts the clock. Without it the policy stops after ${DD.max_run_s} s.`
+      : cur.ta_left_s > 0 ? `TA clock: <b>${cur.ta_left_s.toFixed(0)} s left</b>.` : `TA's 30 s are over: the policy stops ${DD.margin_s} s after.`;
+    sub = `${esc(seen)}<br>${ta}<br>Live count in the TA's 30 s: <b>${cur.counted}</b>`;
+  } else if (!inf.running) { state = 'Start the launch'; sub = 'Choose the subtask and its policy, then press Start launch.'; }
+  else if (inf.preview) { state = 'Preview launch running'; cls = 'warn'; sub = 'Stop it and press Start launch: a preview sends nothing to the arm.'; }
+  else if (!inf.node_ready) { state = 'Loading the policy…'; cls = 'warn'; }
+  else {
+    state = n >= per ? `All ${per} runs done` : `Ready for run ${n + 1} of ${per}`; cls = 'ok';
+    const sw = inf.switch_now;
+    sub = (sw ? `Camera now: ${sw.colour ? sw.colour + ' cube' : 'no clear cube'} → ${sw.policy === 'red' ? 'red' : 'all-colour'} policy.<br>` : '')
+      + `Move the arm to the ${esc(DD.start_poses[p.start_pose].toLowerCase())}, let the TA place the cube, then Start run.`;
+  }
+  if (DD.message && !cur) sub += `<br><span class="muted">${esc(DD.message)}</span>`;
+  $('dd-state').textContent = state; $('dd-state').className = 'op-state ' + cls; $('dd-timer').textContent = timer; $('dd-sub').innerHTML = sub;
+  const moving = !!(s.operate && s.operate.moving) || inf.init === 'moving';
+  $('dd-start').disabled = !live || !inf.node_ready || !!inf.policy_on || !!cur || moving;
+  $('dd-ta').disabled = !cur; $('dd-stop').disabled = !inf.policy_on && !cur;
+  $('dd-center').disabled = $('dd-drop').disabled = !!inf.policy_on || !!cur;
+  $('dd-center').className = 'big-btn' + (p.start_pose === 'center' ? ' primary' : ''); $('dd-drop').className = 'big-btn' + (p.start_pose === 'drop_red' ? ' primary' : '');
+  const pre = (DD.preflight || []).map(i => { const [c, l] = DDCHK[i.status] || DDCHK.info; return `<tr><td>${esc(i.title)}</td><td style="white-space:nowrap"><span class="${c}">${l}</span></td><td>${esc(i.text)}</td></tr>`; }).join('');
+  if (pre !== ddPreShown) { ddPreShown = pre; $('dd-pre').innerHTML = pre; }
+  const med = DD.medians[DD.subtask];
+  $('dd-score-h').innerHTML = `Subtask ${DD.subtask} · ${n} of ${per} runs · median <b style="font-size:16px">${med == null ? '–' : med}</b> <span class="muted">(official count where entered, else the live count in the TA's 30 s)</span>`;
+  const rows = (DD.runs[DD.subtask] || []).slice().reverse().map(e => `<tr><td>${e.n}</td><td>${esc(e.started.slice(11))}</td><td>${esc(e.colour || '')}</td><td title="${esc(e.run + ' / ' + e.ckpt)}">${esc(e.run.split('_')[0])}</td><td>${esc(e.controller)}</td>`
+    + `<td>${e.ta_at_s == null ? '<span class="muted">not marked</span>' : e.ta_at_s.toFixed(1) + ' s'}</td><td><b>${e.counted}</b>${e.placed_s.length > e.counted ? ` <span class="muted">(${e.placed_s.length} in all)</span>` : ''}</td>`
+    + `<td><input type="number" min="0" max="30" style="width:56px" data-f="official" data-n="${e.n}" value="${e.official == null ? '' : e.official}"></td>`
+    + `<td><input style="width:160px" data-f="note" data-n="${e.n}" value="${esc(e.note || '')}"></td><td class="muted">${e.ended_s == null ? 'going' : esc(e.end_reason || '')}</td>`
+    + `<td><button data-f="remove" data-n="${e.n}" title="Out of the series (kept in the archive)">✕</button></td></tr>`).join('');
+  const html = '<tr><th>#</th><th>Started</th><th>Cube</th><th>Policy</th><th>Controller</th><th>TA clock at</th><th>Live count</th><th>Official</th><th>Note</th><th>End</th><th></th></tr>' + rows;
+  const editing = document.activeElement && $('dd-runs').contains(document.activeElement);
+  if (html !== ddRunsShown && !editing) { ddRunsShown = html; $('dd-runs').innerHTML = html; }
+  $('dd-msg').textContent = DD.archived ? `${DD.archived} earlier run(s) in the archive (work/demo_day.json).` : '';
 }
 
 async function refresh() {

@@ -191,6 +191,7 @@ Images are sampled by nearest timestamp; poses are interpolated linearly with sl
 | Camera, logger, retargeter, inference configs | `experiments/cfgs/` |
 | Arm teleop from the glove wrist pose | `experiments/run_teleop_rokoko.py` |
 | Relay to the NUC's ROS 1 impedance controller | `experiments/ros1_impedance_relay.py`, `experiments/ROS1_IMPEDANCE.md` |
+| Demo day card (graded runs: presets, checks that never block, run timer, scoreboard; either controller) | `ape_ui/demo_day.py`, `ape_ui/README.md` section *Demo day card* |
 | Recording and HDF5 conversion | `src/logger/logger_node.py`, `src/logger/bag2h5_converter.py` |
 | Resampling | `src/logger/syncronize_data.py` |
 | Hand driver, tensioning, calibration | `src/hand_control/`, `src/hand_control/README.md` |

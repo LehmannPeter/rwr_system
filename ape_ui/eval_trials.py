@@ -49,6 +49,7 @@ END_REASONS = {
     "robot": "stopped because the robot left Ready",
     "launch_stopped": "the policy launch ended",
     "stopped": "the policy stopped",
+    "demo_time": "stopped by the Demo day card after the run time",   # demo_day.py, since 2026-12-06
 }
 try:   # the video settings of the demo archive (src/logger/encode_archive.py), so both kinds of video are alike
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src" / "logger"))

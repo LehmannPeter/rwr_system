@@ -404,6 +404,37 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
 The top card shows the robot state in words, with the recovery steps when the arm is in
 reflex or user-stopped.
 
+## Demo day card (graded runs, since 2026-12-06)
+
+For the graded runs under the rules update of 2026-12-06: each subtask is six 30 s runs, the grade is the median
+number of relocations. The TA places the cube, the team starts the policy (about 10 s of preparation), then the TA
+starts the 30 s clock. Code: `demo_day.py` (no ROS) and its part of `server.py`; test: `tests/test_demo_day.py`.
+
+- **Demo mode on/off** (button in the card header). While it is on, background encoding and copying wait.
+- **Subtask** 2.1 / 2.2 / 2.3, each with its own **policy and checkpoint** (chosen on the day, saved in
+  `<workspace>/work/demo_day.json`), for 2.2 also the red policy of the colour switch, and the **start pose**
+  (center pose or red drop pose).
+- **Controller:** multipanda (default) or the ROS 1 impedance controller (`experiments/ROS1_IMPEDANCE.md`). With the
+  impedance controller the NUC side is started by hand (three terminals), then *Start relay* in the card starts
+  `ros1_impedance_relay.py`. APE cannot read the robot mode then: a live start and the watchdog only require the relay
+  to run and the arm pose to arrive (at most 0.5 s old). A reflex is noticed only when the pose stops; watch Desk.
+  The impedance path is used only while demo mode is on.
+- **Start launch** starts the policy launch LIVE with the subtask's policy (the colour-switch pair for 2.2). Failed
+  checks do not block it.
+- **Checks** (table on the right): controller, end-effector settings, launch and hand, the policy checks of card 4,
+  the station check, the target command (2.3), start pose, live count, disk space. **They never block a run**
+  (person's decision 2026-12-06): the team decides on the day what to fix.
+- **Run:** *Move to center* / *Move to red drop pose* (the Operate card's moves), then *Start run* (the colour
+  switch decides for 2.2), *TA clock started* when the TA starts the clock, *Stop run*. The policy stops by itself
+  30 s after the TA mark plus a margin (default 3 s), or after the longest run (default 45 s) if the TA clock was
+  not marked. The evaluated run (card 5) gets `demo_day: {subtask, run_number, controller, start_pose}` in its
+  `trial.json`, end reason `demo_time` when the card stopped it.
+- **Scoreboard:** per subtask, the runs with cube colour, policy, when the TA clock was marked, the live count inside
+  the TA's 30 s, the **official** count (typed in from the TA) and a note, and the median (official where entered,
+  else live). ✕ takes a run out of the series (kept in the archive), *New series* starts the six runs again.
+- **Open point (2026-12-06):** the inference node opens the hand before the first step only after `init_arm`
+  (another session's change of the same day); the card's moves use the arm mover, so demo runs do not get it yet.
+
 ## Franka end-effector settings (red box)
 
 `franka_standard.json` holds the end-effector and load values used for every demo: hand mass 1.33 kg,

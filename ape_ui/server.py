@@ -51,6 +51,7 @@ import camera_shift
 import recovery as recovery_mode
 import station_check
 import colour_switch
+import demo_day
 WORKSPACE = Path(os.environ.get("RWR_WS", Path.home() / "rwr_humble_ws"))
 DATA = WORKSPACE / "data"  # raw/<session>/, processed/<session>_10hz/, datasets/<version>/, manifest.csv
 RAW = DATA / "raw"
@@ -71,6 +72,7 @@ except Exception as exc:
     print(f"Evaluated runs: the old folder layout could not be moved: {type(exc).__name__}: {exc}", flush=True)
 franka_log = franka_config.ChangeLog(DATA / "franka_config_log.csv")   # a row whenever the robot's end-effector settings change
 live = LiveTracker(CAMERAS[0])   # counts placed cubes from the workspace camera while a policy launch runs
+demo = demo_day.DemoDay(WORKSPACE / "work" / "demo_day.json")   # Demo day card: graded runs, presets, scoreboard
 
 ROS_ENV = {"ROS_DOMAIN_ID": os.environ.get("APE_ROS_DOMAIN_ID", "7"), "RMW_IMPLEMENTATION": "rmw_cyclonedds_cpp",
            # data unicast, multicast only for discovery: default multicast flooded the robot network with camera
@@ -1300,9 +1302,9 @@ class Operate:
             raise ControlError("A move is already running.")
         if monitor.commands_flowing:
             raise ControlError("A move is already running." if monitor.moving else "Pause teleop first.")
-        robot = monitor.info()["robot"]
-        if not robot or robot["mode"] != "ready":
-            raise ControlError("The robot is not ready.")
+        ready, why = _robot_ready(listening=False)
+        if not ready:
+            raise ControlError(why)
         dist = self._distance(target)
         if dist is None:
             raise ControlError("The arm position is unknown.")
@@ -1905,6 +1907,8 @@ def _background_paused():
     """Why the background encoder must not run now ("" = it may)."""
     if inference.policy_on:
         return "a policy is running"
+    if demo.on:
+        return "demo day mode is on"
     if evals.busy:
         return "an evaluation is being recorded"
     return ""
@@ -1934,7 +1938,8 @@ bg = Background(station, _background_paused, lambda: job.running, _start_transfe
 # The arm teleop node on its own, so Move to center works without the station launch. Paused it publishes
 # nothing; it only sends arm targets during a move. Stopped before a station launch, which brings its own.
 mover = PtyProcess("mover")
-PROCS = {"nuc": nuc, "teleop": teleop, "recording": recording, "job": job, "inference": inference, "mover": mover}
+relay = PtyProcess("relay")   # experiments/ros1_impedance_relay.py, started from the Demo day card with the impedance controller
+PROCS = {"nuc": nuc, "teleop": teleop, "recording": recording, "job": job, "inference": inference, "mover": mover, "relay": relay}
 monitor = None
 
 
@@ -1975,6 +1980,7 @@ async def lifespan(app):
     threading.Thread(target=station_watch, daemon=True).start()
     threading.Thread(target=recovery_watch, daemon=True).start()
     threading.Thread(target=switch_watch, daemon=True).start()
+    threading.Thread(target=demo_watch, daemon=True).start()
     threading.Thread(target=tracker.run, daemon=True).start()
     (WORKSPACE / "work").mkdir(exist_ok=True)
     bg.start()
@@ -2007,13 +2013,14 @@ def status():
         "disk_free_gb": round(usage.free / 1e9, 1),
         "datasets_dir": str(RAW),
         "hf_repo": station.hf_repo(),
-        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "franka_config", "target", "placement", "target_auto", "station_check", "recovery"],
+        "features": ["lighting", "meta", "description", "orientation", "inference", "timing", "eval", "mover", "eval_upload", "background", "discard", "franka_config", "target", "placement", "target_auto", "station_check", "recovery", "demo"],
         "background": bg.info(),
         "placement": guide.info(operate.dataset or None),
         # items: what the box shows; camera: side camera position; check: every value the station check has right now
         "recovery": recovery.info(),
         "station": {"items": station_items(), "camera": camwatch.status() if camwatch else None, "check": stcheck.meta()},
         "eval": {**evals.info(), "live": live.info()},
+        "demo": demo_status(),
         "time": time.time(),
     }
 
@@ -2216,9 +2223,11 @@ def policy_uses_target(run):
     return bool(next((r for r in policies.list_runs() if r["name"] == run), {}).get("task_command"))
 
 
-def policy_command(action, override=False):
+def policy_command(action, override=False, demo_run=False):
     """Start, stop or reset the loaded policy, or move the arm to the center pose.
-    Every live start is recorded as an evaluation run (card 5) until the policy stops."""
+    Every live start is recorded as an evaluation run (card 5) until the policy stops.
+    demo_run: started from the Demo day card: failed checks and the station check never block it (they are shown in the
+    card), and the run is entered in the demo scoreboard."""
     if action not in ("start", "stop", "reset", "init_arm"):
         raise ControlError("Unknown policy command.")
     if not inference.running:
@@ -2251,13 +2260,9 @@ def policy_command(action, override=False):
     if action == "init_arm" and inference.preview:
         raise ControlError("In preview nothing is sent to the arm. Start the launch live to move it.")
     if not inference.preview:   # from here on the robot moves
-        robot = monitor.info()["robot"]
-        if not robot:
-            raise ControlError("The Franka controller is not running. Start it first (section 1).")
-        if robot["mode"] != "ready":
-            raise ControlError(f"The robot is not ready ({robot['mode'].replace('_', ' ')}). Restart the controller first.")
-        if not monitor.checks.get("controller_listening"):
-            raise ControlError("The Franka controller is not listening for arm commands.")
+        ready, why = _robot_ready()
+        if not ready:
+            raise ControlError(why)
     if action == "init_arm":   # the same pose as Move to center in the Operate card; here the inference node drives the arm
         pose = inference.init_pose
         if not inference.arm_init or not pose:
@@ -2272,8 +2277,10 @@ def policy_command(action, override=False):
         inference.ask_init()
         monitor.policy_command("init_arm")
         return f"The arm is moving to the center pose: {dist * 100:.0f} cm, about {max(1, round(dist / 0.02))} s."
-    if not inference.preview:
+    if not inference.preview and not demo_run:
         _station_guard("a live policy run")
+    if demo_run and (inference.preview or not demo.on):
+        raise ControlError("Demo day runs need demo mode on and a live launch.")
     run, ckpt, decision = inference.run, inference.ckpt, None
     if inference.red_run:   # colour switch: look at the cube now, then start the policy for its colour
         decision = _switch_decide()
@@ -2287,13 +2294,17 @@ def policy_command(action, override=False):
     note = ""
     if not inference.preview:
         failed = _failed(result)
-        if failed and not override:
+        if failed and not override and not demo_run:
             raise ControlError("Not started, because a check failed" + (f" for {run}" if decision else "") + ": " + "; ".join(failed) + ". Fix it, or confirm in the page that you want to run anyway.")
         operate.relax_after_start = False
         note = operate._torque(True)   # the fingers need power to follow the policy
+    trial_id = None
     if not inference.preview:   # a preview moves nothing, so there is nothing to evaluate
         try:   # recording begins before the policy does, so the first moment is in it; it never keeps the policy from starting
-            _eval_begin(_eval_meta(_failed(result), run, ckpt, decision))
+            meta = _eval_meta(_failed(result), run, ckpt, decision)
+            if demo_run:
+                meta["demo_day"] = demo.meta()
+            trial_id = _eval_begin(meta)
         except Exception as exc:
             note = (note + " " if note else "") + f"This run is not being evaluated: {exc}"
     if decision:
@@ -2304,6 +2315,9 @@ def policy_command(action, override=False):
     except Exception:
         evals.cancel()
         raise
+    if demo_run:
+        _demo_stop.update(sent=0.0, reason="")   # reset here, not in demo_watch: a Stop may come before it looks
+        demo.begin(trial_id, time.time(), run, ckpt, decision)
     return note
 
 
@@ -2323,21 +2337,259 @@ def policy_watch():
                     inference.marked = True
                     policies.mark_previewed(*inference.active_policy())
                 continue
-            robot = monitor.info()["robot"]
-            if robot and robot["mode"] == "ready":
+            ready, why = _robot_ready()
+            if ready:
                 not_ready_since = None
                 continue
             not_ready_since = not_ready_since or time.time()
             if time.time() - not_ready_since > 0.5:
                 # Otherwise the policy keeps sending targets, and the arm would jump to the newest one when the controller restarts.
                 monitor.policy_command("stop")
-                inference.note = ("The policy was stopped by APE: " + (f"the robot went into {robot['mode'].replace('_', ' ')}." if robot else "no robot data arrives any more.")
-                                  + " Recover the robot before starting the policy again.")
+                inference.note = "The policy was stopped by APE: " + why + " Recover the robot before starting the policy again."
                 threading.Thread(target=_relax_after_policy, daemon=True).start()
                 not_ready_since = None
                 time.sleep(1.0)
         except Exception:
             pass
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Demo day card (demo_day.py, added 2026-12-06): graded runs under the rules update of 2026-12-06 (six 30 s runs per
+# subtask, median). The card launches the chosen policy live, moves the arm to the start pose, starts and stops runs and
+# keeps the scoreboard. Its checks never block a run: they are shown, and the team decides what to fix (person's decision).
+
+IMPEDANCE_POSE_MAX_AGE_S = 0.5
+
+
+def _robot_ready(listening=True):
+    """(ready, why not) before a live policy start or a move, and while a live policy runs.
+    listening=False (the smooth moves): multipanda's "controller listening" is not required, as before 2026-12-06.
+    multipanda: its robot state must say Ready and the controller must listen for arm commands.
+    Demo mode with the ROS 1 impedance controller (experiments/ROS1_IMPEDANCE.md): multipanda's robot state does not
+    exist there, so the arm pose that ros1_impedance_relay.py republishes (about 30 Hz) stands in for it. A reflex is
+    then only noticed when that pose stops; watch Franka Desk."""
+    if monitor is None:
+        return False, "ROS is not available."
+    if demo.on and demo.controller == "impedance":
+        if not relay.running:
+            return False, "The relay to the ROS 1 impedance controller is not running. Start it in the Demo day card."
+        age = time.time() - monitor.arm_stamp if monitor.arm_pos else None
+        if age is None or age > IMPEDANCE_POSE_MAX_AGE_S:
+            return False, ("No arm pose from the ROS 1 impedance controller " + ("yet." if age is None else f"for {age:.1f} s.")
+                           + " Check the controller, franka_relay_fast.py and the bridge on the NUC.")
+        return True, ""
+    robot = monitor.info()["robot"]
+    if not robot:
+        return False, "The Franka controller is not running. Start it first (section 1)."
+    if robot["mode"] != "ready":
+        return False, f"The robot is not ready ({robot['mode'].replace('_', ' ')}). Restart the controller first."
+    if listening and not monitor.checks.get("controller_listening"):
+        return False, "The Franka controller is not listening for arm commands."
+    return True, ""
+
+
+_demo_checks = {"key": None, "at": 0.0, "failed": []}
+
+
+def _demo_failed_checks(p):
+    """Failed policy checks of a preset (both policies of the colour switch), at most every 10 s."""
+    key = (p["run"], p["ckpt"], p["red_run"], p["red_ckpt"])
+    if _demo_checks["key"] == key and time.time() - _demo_checks["at"] < 10.0:
+        return _demo_checks["failed"]
+    failed = []
+    for run, ckpt, label in ((p["run"], p["ckpt"], ""), (p["red_run"], p["red_ckpt"], "red policy: ")):
+        if not run or not ckpt:
+            continue
+        try:
+            failed += [label + t for t in _failed(policies.check(run, ckpt, _live_state()))]
+        except PolicyError as exc:
+            failed.append(label + str(exc))
+    _demo_checks.update(key=key, at=time.time(), failed=failed)
+    return failed
+
+
+DEMO_START_POSES = {"center": CENTER_POS, "drop_red": DROP_POS["red"]}
+
+
+def demo_preflight():
+    """The Demo day card's checks: {title, status ok|warn|bad|info, text}. Shown only; nothing here blocks a run."""
+    p, items = demo.preset(), []
+
+    def add(title, status, text):
+        items.append({"title": title, "status": status, "text": text})
+
+    impedance = demo.controller == "impedance"
+    ready, why = _robot_ready()
+    add("Controller", "ok" if ready else "bad",
+        why if not ready else "ROS 1 impedance controller: the arm pose arrives through the relay." if impedance else "multipanda: Ready, listening for arm commands.")
+    robot = monitor.info()["robot"] if monitor else None
+    if impedance:
+        if robot:
+            add("Controller", "warn", "multipanda's robot state arrives too: only one controller may drive the arm.")
+        add("End-effector settings", "info", "Cannot be read with the ROS 1 impedance controller. Check them in Franka Desk "
+            "(our values: hand 1.33 kg, centre of mass 2 / -2 / 5 cm, flange-to-end-effector offset 0).")
+    else:
+        fc = monitor.franka_config() if monitor else {"state": "unknown", "text": "ROS is not available."}
+        add("End-effector settings", {"ok": "ok", "unknown": "warn"}.get(fc.get("state"), "bad"), fc.get("text", ""))
+    want = (p["run"], p["ckpt"], p["red_run"] or None, p["red_ckpt"] or None)
+    if not p["run"] or not p["ckpt"]:
+        add("Policy", "bad", f"Choose the policy for subtask {demo.subtask}.")
+    elif not inference.running:
+        add("Policy launch", "bad", "Not running. Press Start launch.")
+    elif inference.preview:
+        add("Policy launch", "bad", "A preview is running: nothing reaches the arm. Stop it and press Start launch.")
+    elif (inference.run, inference.ckpt, inference.red_run, inference.red_ckpt) != want:
+        add("Policy launch", "warn", f"The launch runs {inference.run}" + (f" + red {inference.red_run}" if inference.red_run else "")
+            + f", not the policy chosen for subtask {demo.subtask}. Stop the launch and start it again.")
+    elif not inference.node_ready():
+        add("Policy launch", "warn", "Loading the policy.")
+    else:
+        add("Policy launch", "ok", "Live, policy loaded" + (" (both policies of the colour switch)." if inference.red_run else "."))
+    hand = [x for x in (inference.problems or []) if "hand" in x.lower()]
+    if inference.running and hand:
+        add("ORCA hand", "bad", hand[-1][-200:] + " Plug in or power the hand, then start the launch again.")
+    if p["run"] and p["ckpt"]:
+        failed = _demo_failed_checks(p)
+        add("Policy checks (card 4)", "warn" if failed else "ok", "; ".join(failed) if failed else "All passed.")
+    todo = stcheck.blocking()
+    add("Station check", "warn" if todo else "ok", ", ".join(i["title"] for i in todo) + " (see the box at the top)." if todo else "Nothing changed.")
+    if p["run"] and policy_uses_target(p["run"]):
+        msg = target.message()
+        add("Target command", "ok" if msg else "bad", f"Target: {msg}." if msg else "This policy takes the target colour: switch the Target panel on (Operate card) and set it.")
+    pose = DEMO_START_POSES[p["start_pose"]]
+    dist = operate._distance(pose)
+    name = demo_day.START_POSES[p["start_pose"]].lower()
+    add("Start pose", "warn" if dist is None or dist > 0.03 else "ok",
+        "The arm position is unknown." if dist is None else f"The arm is {dist * 100:.0f} cm from the {name}." if dist > 0.03 else f"At the {name}.")
+    lv = live.info()
+    add("Live count", "ok" if lv["fresh"] else "warn", "Running: placements are counted." if lv["fresh"] else "Not running: the runs get no live count (the TA's count is what matters).")
+    free = disk_free_gb()
+    add("Disk space", "bad" if free < 10 else "warn" if free < 25 else "ok", f"{free:.0f} GB free (a 45 s run's log is about 1 GB).")
+    add("Background jobs", "info", "Encoding and copying wait while demo mode is on.")
+    return items
+
+
+def demo_status():
+    try:
+        d = demo.info(live.info()["placed"] if demo.current else None)
+        d["preflight"] = demo_preflight() if demo.on else []
+    except Exception as exc:   # never break /api/status
+        d = {"on": demo.on, "error": f"{type(exc).__name__}: {exc}"}
+    d["relay"] = {"running": relay.running, "exit_code": relay.exit_code}
+    return d
+
+
+_demo_stop = {"sent": 0.0, "reason": ""}
+
+
+def demo_watch():
+    """Background loop: stops the policy of a Demo day run after the TA's 30 s (+ margin), or after the longest run when
+    the TA clock was not marked, and enters the run's result when its policy has stopped (for any reason)."""
+    seen = {"entry": None, "on": False}
+    while True:
+        time.sleep(0.2)
+        try:
+            cur = demo.current
+            if not cur:
+                seen.update(entry=None, on=False)
+                continue
+            entry = cur[1]
+            if seen["entry"] is not entry:
+                seen.update(entry=entry, on=False)
+            # the node has started this run's policy: its "Policy started." line came after the start was asked for
+            if inference.policy_since and inference.policy_since >= entry["t0"] - 1.0:
+                seen["on"] = True
+            if inference.running and inference.policy_on:
+                why = demo.stop_due()
+                if why and time.time() - _demo_stop["sent"] > 2.0:
+                    _demo_stop.update(sent=time.time(), reason=f"stopped by APE: {why}")
+                    if evals.state == "running" and evals.current and not evals.current.get("end_reason"):
+                        evals.current["end_reason"] = "demo_time"
+                    policy_command("stop")
+                continue
+            if not seen["on"] and time.time() - entry["t0"] < 6.0:
+                continue   # the start command is on its way to the inference node
+            reason = _demo_stop["reason"] or (inference.note if inference.note else "") or ("the policy launch stopped" if not inference.running else "stopped")
+            if not seen["on"]:
+                reason = "the policy did not start (see the Log in card 4)"
+            demo.finish(live.info()["placed"], reason)
+            demo.message = f"Run {entry['n']} of {cur[0]} ended: {reason}."
+        except Exception:
+            pass
+
+
+@app.post("/api/demo/settings")
+async def demo_settings(request: Request):
+    """on, subtask, controller, margin_s, max_run_s, preset {subtask, run, ckpt, red_run, red_ckpt, start_pose}."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    try:
+        demo.set(body if isinstance(body, dict) else {})
+    except demo_day.DemoError as exc:
+        raise HTTPException(409, str(exc))
+    return demo_status()
+
+
+@app.post("/api/demo/{action}")
+async def demo_action(action: str, request: Request):
+    """start, ta, stop, move (where: center | drop_red), run (subtask, n, official, note, remove), new_series (subtask),
+    relay_start, relay_stop."""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    body = body if isinstance(body, dict) else {}
+    note = ""
+    try:
+        if action == "start":
+            if not demo.on:
+                raise ControlError("Switch demo mode on first.")
+            if demo.current:
+                raise ControlError("A run is already going on.")
+            note = await asyncio.to_thread(policy_command, "start", True, True)
+        elif action == "ta":
+            demo.ta_clock()
+        elif action == "stop":
+            if demo.current:
+                _demo_stop.update(sent=time.time(), reason="stopped by the operator")
+            if inference.running:
+                note = await asyncio.to_thread(policy_command, "stop")
+        elif action == "move":
+            where = body.get("where")
+            if where == "center":
+                note = await asyncio.to_thread(operate.move2center)
+            elif where == "drop_red":
+                note = await asyncio.to_thread(operate.move2drop, "red")
+            else:
+                raise ControlError("Choose the center pose or the red drop pose.")
+        elif action == "run":
+            if body.get("remove"):
+                demo.remove(str(body.get("subtask")), body.get("n"))
+            else:
+                demo.edit(str(body.get("subtask")), body.get("n"), {k: body[k] for k in ("official", "note") if k in body})
+        elif action == "new_series":
+            demo.new_series(str(body.get("subtask")))
+        elif action == "relay_start":
+            if relay.running:
+                raise ControlError("The relay is already running.")
+            robot = monitor.info()["robot"] if monitor else None
+            if robot:
+                note = "multipanda's robot state still arrives: stop multipanda on the NUC before the ROS 1 controller drives the arm."
+            test_cmd = os.environ.get("APE_RELAY_TEST_CMD")   # tests only
+            relay.start(json.loads(test_cmd) if test_cmd else ros2_cmd("run", "experiments", "ros1_impedance_relay.py"), cwd=WORKSPACE, env=ROS_ENV)
+        elif action == "relay_stop":
+            if inference.policy_on:
+                raise ControlError("Stop the policy first: the relay carries its commands to the arm.")
+            relay.stop()
+        else:
+            raise HTTPException(404)
+    except (ControlError, demo_day.DemoError) as exc:
+        raise HTTPException(409, str(exc))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(400, f"Bad request: {exc}")
+    return {"note": note or "", "demo": demo_status()}
 
 
 @app.get("/api/policies")
