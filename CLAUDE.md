@@ -38,9 +38,9 @@ The policy is learned by imitation: the team teleoperates the robot with a Rokok
 | 2.2 Random colours | Red, blue and yellow, one cube in the arena at a time | Same policy for all runs; the cube is swapped randomly between runs |
 | 2.3 Bonus | Several cubes, target colour given as a text command | Extra credit only |
 
-Grading: slides plus a live demo per subtask. The metric is the number of successful relocations in 3 minutes, and the subtask score is the median of 3 runs. Pressing the emergency stop ends the trial. The policy must run with no human input. The team may pick a different checkpoint per run.
+Grading (rules update announced 2026-12-06, replaces "median of 3 runs of 3 minutes"): each subtask is six 30 s runs; at the start of each run the cube is placed at a random position in the arena. The grade is the median number of relocations over the six runs. A relocation counts only when the cube rolls fully back to the horizontal area of the arena. No touching the cube during a run, even if the robot is stuck or the cube falls off. Either of the two controllers installed on the NUC may be used (multipanda or the ROS 1 impedance controller), but its settings may not be changed. A fixed preparation time comes before each run; the policy must be running at its end. The minimum arena distance from the arm is agreed between teams. Plus a 5-minute presentation covering all subtasks. Pressing the emergency stop ends the trial; the policy must run with no human input.
 
-Because the metric is relocations per 3 minutes, execution speed matters as much as success rate.
+So what matters now: picking up from any start position (edges and corners too, not only where the cube usually rolls back to), never getting stuck (no human resets), clean releases that let the cube roll back, and speed (about 4–5 cycles fit in 30 s).
 
 Course rules that constrain the work:
 
