@@ -536,6 +536,12 @@ follows the camera less cleanly (it is about 0.75 m further away) and changed wi
 The check cannot tell a camera turned about its own axis from a shift; it reports the shift at the left
 edge of the image.
 
+To see it rather than read numbers: the *Compare with s04* button at the bottom left of the Workspace image
+(Live view) opens `static/camera_overlay.html` in a new tab: the live workspace image over an s04 reference
+(`static/camera_ref/s04_side_median.png`, per-pixel median of the first frame of the 18 s04 archive videos), as
+blend, red (s04) / cyan (live), difference, s04 edges or flicker, with a ×3 zoom on the base plate and the shift
+above. Page only (added 2026-12-07); it needs no restart.
+
 Not checked yet: brightness against the *Lighting* label (auto-exposure evens day and night out, so a
 useful rule needs its own study).
 

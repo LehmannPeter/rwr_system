@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html><head>
+<!-- Side (workspace) camera live vs the s04 reference. Opened from the Workspace tile's s04 button in index.html.
+     Page-only: reads /api/cam/oakd_front_view.jpg and /api/status (station.camera = camera_shift.py's base-plate shift). --><meta charset="utf-8"><title>APE: side camera vs s04</title>
+<style>
+body{margin:0;background:#111;color:#ddd;font:14px system-ui,sans-serif}
+.bar{display:flex;gap:14px;align-items:center;padding:8px 12px;flex-wrap:wrap}
+label{cursor:pointer} .k{color:#888} #shift{font-variant-numeric:tabular-nums}
+.warn{color:#f6a} .ok{color:#7d7}
+canvas{display:block;width:100%;max-width:1440px;margin:0 auto;image-rendering:pixelated}
+</style></head><body>
+<div class="bar">
+  <span><b>Side camera: live vs s04</b> <span class="k" title="Reference: per-pixel median of the first workspace frame of the 18 s04 demos (25 Nov), from the archive videos on the Training machine. The live image is APE's, with its cube-tracking drawing.">(s04 = median of 18 demo start frames)</span></span>
+  <label><input type="radio" name="m" value="blend" checked> Blend</label>
+  <label><input type="radio" name="m" value="anaglyph"> Red = s04 / Cyan = live</label>
+  <label><input type="radio" name="m" value="diff"> Difference</label>
+  <label><input type="radio" name="m" value="edges"> s04 edges on live</label>
+  <label><input type="radio" name="m" value="flicker"> Flicker</label>
+  <span class="k">s04 opacity</span><input type="range" id="op" min="0" max="100" value="50">
+  <label><input type="checkbox" id="zoom"> Zoom ×3 on base plate</label>
+  <span id="shift" class="k">APE base-plate shift: …</span>
+  <span id="age" class="k"></span>
+</div>
+<canvas id="c" width="960" height="540"></canvas>
+<script>
+const c = document.getElementById('c'), x = c.getContext('2d', {willReadFrequently: true});
+const ref = new Image(), edges = new Image(); ref.src = 'camera_ref/s04_side_median.png'; edges.src = 'camera_ref/s04_edges.png';
+let live = null, liveT = 0, refData = null, t0 = performance.now();
+const mode = () => document.querySelector('input[name=m]:checked').value;
+const off = document.createElement('canvas'); off.width = 960; off.height = 540; const ox = off.getContext('2d', {willReadFrequently: true});
+
+function getRef() { if (!refData && ref.complete) { ox.drawImage(ref, 0, 0); refData = ox.getImageData(0, 0, 960, 540).data; } return refData; }
+
+async function pull() {
+  try {
+    const b = await (await fetch('/api/cam/oakd_front_view.jpg?' + Date.now(), {cache: 'no-store'})).blob();
+    live = await createImageBitmap(b); liveT = Date.now();
+  } catch (e) {}
+  setTimeout(pull, 150);
+}
+async function shift() {
+  try {
+    const st = await (await fetch('/api/status')).json(), s = (st.station || {}).camera || {}, el = document.getElementById('shift');
+    if (s.dx == null) el.textContent = 'APE base-plate shift: no measurement (' + (s.error || s.state || 'arm/cable over plate?') + ')';
+    else {
+      el.textContent = `APE base-plate shift vs s04: dx ${s.dx >= 0 ? '+' : ''}${s.dx.toFixed(1)} px, dy ${s.dy >= 0 ? '+' : ''}${s.dy.toFixed(1)} px (${s.n}/${s.tried} frames) · nearest training position: ${s.nearest_position} (${(s.distance_px ?? 0).toFixed(1)} px)`;
+      el.className = s.state === 'outside' ? 'warn' : 'ok';
+    }
+  } catch (e) {}
+  setTimeout(shift, 3000);
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  if (!live || !ref.complete) return;
+  const m = mode(), a = document.getElementById('op').value / 100;
+  x.globalAlpha = 1; x.globalCompositeOperation = 'source-over';
+  if (m === 'blend') { x.drawImage(live, 0, 0, 960, 540); x.globalAlpha = a; x.drawImage(ref, 0, 0); }
+  else if (m === 'edges') { x.drawImage(live, 0, 0, 960, 540); x.globalAlpha = Math.max(a, .2); x.drawImage(edges, 0, 0); }
+  else if (m === 'flicker') { x.drawImage(((performance.now() - t0) / 500 | 0) % 2 ? ref : live, 0, 0, 960, 540); }
+  else {
+    const R = getRef(); if (!R) return;
+    ox.drawImage(live, 0, 0, 960, 540); const L = ox.getImageData(0, 0, 960, 540), d = L.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const gr = (R[i] * 77 + R[i+1] * 150 + R[i+2] * 29) >> 8, gl = (d[i] * 77 + d[i+1] * 150 + d[i+2] * 29) >> 8;
+      if (m === 'anaglyph') { d[i] = gr; d[i+1] = gl; d[i+2] = gl; }
+      else { d[i] = Math.abs(d[i] - R[i]); d[i+1] = Math.abs(d[i+1] - R[i+1]); d[i+2] = Math.abs(d[i+2] - R[i+2]); }
+    }
+    x.putImageData(L, 0, 0);
+  }
+  x.globalAlpha = 1;
+  if (document.getElementById('zoom').checked) {   // base plate region of camera_shift.py: x 0-90, y 200-480
+    x.imageSmoothingEnabled = false;
+    const sx = 0, sy = 230, sw = 200, sh = 180;
+    x.drawImage(c, sx, sy, sw, sh, 960 - sw * 3 - 4, 4, sw * 3, sh * 3);
+    x.strokeStyle = '#ff0'; x.lineWidth = 2; x.strokeRect(sx, sy, sw, sh); x.strokeRect(960 - sw * 3 - 4, 4, sw * 3, sh * 3);
+  }
+  const age = (Date.now() - liveT) / 1000; document.getElementById('age').textContent = age > 2 ? `live image ${age.toFixed(0)} s old` : '';
+}
+pull(); shift(); draw();
+</script></body></html>

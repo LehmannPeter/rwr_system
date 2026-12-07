@@ -147,6 +147,8 @@ button.rec { background: var(--bad); border-color: var(--bad); color: #fff; }
 td.t-ok { background: var(--ok-bg); color: var(--ok); font-weight: 600; } td.t-warn { background: var(--warn-bg); color: var(--warn); font-weight: 600; } td.t-bad { background: var(--bad-bg); color: var(--bad); font-weight: 600; }
 .cam img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .cam .tag { position: absolute; left: 8px; top: 6px; font-size: 12px; font-weight: 600; color: #fff; background: rgba(0,0,0,.55); padding: 1px 7px; border-radius: 5px; }
+.cam .cmp { position: absolute; left: 8px; bottom: 6px; font-size: 12px; font-weight: 600; color: #fff; background: rgba(0,0,0,.55); padding: 2px 8px; border-radius: 5px; text-decoration: none; }   /* opens camera_overlay.html */
+.cam .cmp:hover { background: rgba(0,0,0,.8); }
 .cam-count { position: absolute; right: 8px; top: 6px; min-width: 96px; text-align: right; color: #fff; background: rgba(0,0,0,.62); padding: 3px 10px 5px; border-radius: 8px; border: 2px solid transparent; line-height: 1.1; pointer-events: none; transition: border-color .3s, background .3s; }
 .cam-count .n { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .cam-count .l { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -428,7 +430,7 @@ input[type=range] { width: 100%; }
   <section class="card">
     <div class="row head"><h2>Live view</h2><div class="muted" id="live-note"></div></div>
     <div class="cams">
-      <div class="cam wide"><img id="cam-oakd_front_view" alt="Workspace camera"><svg class="pg-overlay" id="pg-overlay" viewBox="0 0 960 540" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg><span class="tag">Workspace</span><div class="cam-count" id="cam-count" hidden title="Cubes placed on the surface of their colour, counted live from this camera (card 5)."><div class="n num" id="cc-n"></div><div class="l" id="cc-l"></div></div><div class="none" id="none-oakd_front_view">No image. The cameras run with the station launch (section 2).</div></div>
+      <div class="cam wide"><img id="cam-oakd_front_view" alt="Workspace camera"><svg class="pg-overlay" id="pg-overlay" viewBox="0 0 960 540" preserveAspectRatio="xMidYMid meet" aria-hidden="true"></svg><span class="tag">Workspace</span><a class="cmp" href="/static/camera_overlay.html" target="_blank" rel="noopener" title="Opens a new tab: the live workspace image laid over the s04 reference (blend, red/cyan, difference, edges, flicker), with the base-plate shift measured by APE. Use it to put the side camera back where s04 had it.">Compare with s04</a><div class="cam-count" id="cam-count" hidden title="Cubes placed on the surface of their colour, counted live from this camera (card 5)."><div class="n num" id="cc-n"></div><div class="l" id="cc-l"></div></div><div class="none" id="none-oakd_front_view">No image. The cameras run with the station launch (section 2).</div></div>
       <div class="cam tall"><img id="cam-oakd_wrist_view" alt="Wrist camera, turned 90 degrees anticlockwise for display"><span class="tag">Wrist (turned for display)</span><div class="none" id="none-oakd_wrist_view">No image.</div></div>
     </div>
     <div class="live">
