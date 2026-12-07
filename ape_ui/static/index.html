@@ -231,7 +231,7 @@ input[type=range] { width: 100%; }
   <section class="card" id="dd-card" hidden style="margin-bottom:16px">
     <div class="row head">
       <div class="row"><h2>Demo day</h2><span class="pill" id="dd-pill">Off</span></div>
-      <div class="row"><button id="dd-showall" hidden title="In demo mode only this card, the arm status, the Franka controller (1) and the Live view are shown. This brings every other card back, and hides them again.">Show hidden cards</button>
+      <div class="row"><button type="button" onclick="window.open('/static/camera_overlay.html', '_blank', 'noopener')" title="Opens a new tab: the live side (workspace) camera laid over the s04 reference, with the base-plate shift measured by APE. Check the camera before graded runs.">Side camera vs s04</button><button id="dd-showall" hidden title="In demo mode only this card, the arm status, the Franka controller (1) and the Live view are shown. This brings every other card back, and hides them again.">Show hidden cards</button>
         <button id="dd-on" title="Demo mode: the card below runs graded runs. While it is on, background encoding and copying wait.">Demo mode on</button></div>
     </div>
     <div id="dd-body" hidden>
