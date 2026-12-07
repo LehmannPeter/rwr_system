@@ -277,6 +277,7 @@ input[type=range] { width: 100%; }
           <div class="row muted" style="gap:14px; margin-top:8px; flex-wrap:wrap">
             <label>Stop <input type="number" id="dd-margin" min="0" max="30" step="0.5" style="width:58px"> s after the TA's 30 s</label>
             <label>Without a TA mark, stop after <input type="number" id="dd-max" min="10" max="600" step="1" style="width:64px"> s</label>
+            <label title="While the policy runs, APE counts failed grasps: hand closings in which the thumb motor never drew the current of a held cube. After this many in a row it stops the policy, moves the arm to the center pose with the hand open and starts the policy again; the run goes on as one run. Set when the launch starts. A pass over the cube without closing the hand is not seen.">Back to the center pose after <select id="dd-gr"><option value="0">off</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select> failed grasps in a row (set at Start launch)</label>
           </div>
         </div>
         <div>
@@ -559,6 +560,10 @@ input[type=range] { width: 100%; }
         <label>Run <select id="pol-red-run" style="max-width:260px"></select></label>
         <label>Checkpoint <select id="pol-red-ckpt" style="max-width:220px"></select></label>
       </span>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <label title="While the policy runs, APE counts failed grasps: hand closings in which the thumb motor never drew the current of a held cube. After this many in a row it stops the policy, moves the arm to the center pose with the hand open and starts the policy again; the run goes on as one run. Set when the launch starts. A pass over the cube without closing the hand is not seen.">Back to the center pose after <select id="pol-gr"><option value="0">off</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select> failed grasps in a row</label>
+      <span class="muted">(live launches only)</span>
     </div>
     <div class="muted" id="pol-info"></div>
     <div class="muted" id="pol-sw-info" hidden>Colour switch on: at <b>Start policy</b> APE looks at the workspace camera for half a second (up to one second if unclear). A <b>red</b> cube starts the red policy chosen here; a blue or yellow cube, or a picture where the colour is not clear, starts the policy chosen above (the all-colour policy). Both are loaded by the launch. Each evaluated run is kept under the policy that ran; its record says what the camera saw.</div>
@@ -1381,6 +1386,15 @@ let POL = {runs: [], folder: ''}, PCHK = null, INF = null, polHave = false, polB
 const stored = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
 const polSel = () => ({run: $('pol-run').value, ckpt: $('pol-ckpt').value});
+const polGr = () => parseInt($('pol-gr').value, 10) || 0;   // failed-grasp check: failed grasps in a row before the arm goes back, 0 = off
+const polGrNote = p => {   // what the policy card and the Demo day card say about the failed-grasp check of the running launch
+  const g = p.grasp; if (!p.running || p.preview || !g || !g.fails) return '';
+  const n = g.returns.length, times = n ? ` Sent back ${n === 1 ? 'once' : n + ' times'} in this run (at ${g.returns.map(r => Math.round(r.at_s) + ' s').join(', ')}).` : '';
+  const bad = g.returns.filter(r => r.result && r.result !== 'policy started again at the center pose').map(r => esc(r.result)), last = bad.length ? ` Last time: ${bad[bad.length - 1]}.` : '';
+  if (g.state) return {cls: 'warn', text: '<b>Failed-grasp check: ' + ({stopping: 'stopping the policy', moving: 'the arm is moving back to the center pose', starting: 'starting the policy again'}[g.state] || g.state) + '.</b>' + times};
+  if (!g.current_fresh) return {cls: 'bad', text: 'Failed-grasp check: no hand motor currents arrive, so no grasp is judged and the arm is never sent back.' + times};
+  return {cls: '', text: `Failed-grasp check on: after ${g.fails} failed grasps in a row APE stops the policy, moves the arm to the center pose and starts the policy again${p.policy_on ? ` (${g.streak} in a row now)` : ''}.` + times + last};
+};
 const polSw = () => $('pol-sw').checked ? {red_run: $('pol-red-run').value, red_ckpt: $('pol-red-ckpt').value} : null;   // colour switch: the red policy, or null
 const polShort = run => esc(String(run || '').replace(/^(\d{8}-\d{6})_.*/, '$1'));
 function setOptions(sel, html) { if (sel.dataset.html !== html) { sel.dataset.html = html; sel.innerHTML = html; return true; } return false; }   // only rebuilt when the list changed, so an open list stays open
@@ -1467,7 +1481,8 @@ async function polLaunch(preview) {
     recovery = {session: name};
   }
   $('inference-details').open = true;
-  await post('/api/inference/start', {run, ckpt, preview, override: !preview && bad.length > 0, recovery, ...(red || {})});
+  if (!preview && rcOn && polGr()) return toast('The failed-grasp check cannot be used in teleop recovery mode. Set it to off.');
+  await post('/api/inference/start', {run, ckpt, preview, override: !preview && bad.length > 0, recovery, grasp_reset: preview ? 0 : polGr(), ...(red || {})});
 }
 async function polCmd(action, body) {
   if (polBusy) return; polBusy = true;
@@ -1560,6 +1575,8 @@ $('pol-center').onclick = () => {
 };
 $('pol-run').onchange = () => { store('pol_run', $('pol-run').value); fillPolicies(); store('pol_ckpt', $('pol-ckpt').value); loadChecks(); };
 $('pol-ckpt').onchange = () => { store('pol_ckpt', $('pol-ckpt').value); loadChecks(); };
+$('pol-gr').value = stored('pol_grasp_reset') || '0'; if (!$('pol-gr').value) $('pol-gr').value = '0';
+$('pol-gr').onchange = () => store('pol_grasp_reset', $('pol-gr').value);
 $('pol-sw').onchange = () => { store('pol_sw', $('pol-sw').checked ? '1' : ''); fillPolicies(); };
 $('pol-red-run').onchange = () => { store('pol_red_run', $('pol-red-run').value); fillPolicies(); store('pol_red_ckpt', $('pol-red-ckpt').value); };
 $('pol-red-ckpt').onchange = () => { store('pol_red_ckpt', $('pol-red-ckpt').value); };
@@ -1638,6 +1655,7 @@ function renderPolicy(s) {
     if (p.init.startsWith('failed')) notes += W('warn', 'The arm did not reach ' + polInitWhat(p) + ': ' + esc(p.init.slice(8)) + '.');
     if (p.init === 'done' && !p.policy_on) notes += W('warn', 'The arm is at ' + polInitWhat(p) + '.').replace('note warn', 'note" style="background:var(--ok-bg); color:var(--ok)');
     if (p.red_run || p.blue_run || p.yellow_run) notes += `<div class="note" style="border:1px solid var(--line)">${polSwitchNote(p)}</div>`;
+    const gr = polGrNote(p); if (gr) notes += gr.cls ? W(gr.cls, gr.text) : `<div class="note" style="border:1px solid var(--line)">${gr.text}</div>`;
     if (!p.preview && s.disk_free_gb < 20) notes += W('warn', `Only ${s.disk_free_gb} GB of disk space left, and a running policy logs about 1.4 GB per minute.`);
   } else {
     if (ext) notes += W('warn', 'A policy launch is running in a terminal outside this page. Stop it there (Ctrl-C) before starting one here.');
@@ -2064,6 +2082,7 @@ $('dd-pose').onchange = e => ddPreset({start_pose: e.target.value});
 $('dd-ctrl').onchange = e => ddSet({controller: e.target.value});
 $('dd-margin').onchange = e => ddSet({margin_s: e.target.value});
 $('dd-max').onchange = e => ddSet({max_run_s: e.target.value});
+$('dd-gr').onchange = e => ddSet({grasp_reset: parseInt(e.target.value, 10) || 0});
 $('dd-launch').onclick = async () => {
   const p = ddP();
   if (!p.run || !p.ckpt) return toast('Choose the policy and checkpoint first.');
@@ -2071,8 +2090,8 @@ $('dd-launch').onclick = async () => {
   if (noCkpt) return toast(`Choose the ${noCkpt} policy's checkpoint too.`);
   const others = DDC.filter(c => !spec.includes(c));
   const plan = spec.length ? '\n' + spec.map(c => `${c} cube: ${p[c + '_run']}`).join('\n') + `\n${others.length ? others.join(', ') + ' or ' : ''}unclear colour: the first policy` : '';
-  if (!confirm(`Start the policy launch LIVE for subtask ${DD.subtask}?\n\n${p.run}${plan}\n\nThe ORCA hand moves to neutral. Failed checks do not block it.`)) return;
-  const body = {run: p.run, ckpt: p.ckpt, preview: false, override: true};
+  if (!confirm(`Start the policy launch LIVE for subtask ${DD.subtask}?\n\n${p.run}${plan}${DD.grasp_reset ? `\n\nFailed-grasp check: after ${DD.grasp_reset} failed grasps in a row APE stops the policy, moves the arm to the center pose and starts the policy again.` : ''}\n\nThe ORCA hand moves to neutral. Failed checks do not block it.`)) return;
+  const body = {run: p.run, ckpt: p.ckpt, preview: false, override: true, grasp_reset: DD.grasp_reset || 0};
   for (const c of spec) Object.assign(body, {[c + '_run']: p[c + '_run'], [c + '_ckpt']: p[c + '_ckpt']});
   const r = await post('/api/inference/start', body); if (r) toast('Policy launch starting: loading the policy.', true);
 };
@@ -2139,7 +2158,7 @@ function renderDemo(s) {
   const rl = DD.relay || {};
   $('dd-relay').textContent = rl.running ? 'Stop relay' : 'Start relay';
   $('dd-relay-st').textContent = rl.running ? 'relay running' : rl.exit_code != null ? `relay ended (exit ${rl.exit_code})` : 'relay not running';
-  if (!ddFocus('dd-margin')) $('dd-margin').value = DD.margin_s; if (!ddFocus('dd-max')) $('dd-max').value = DD.max_run_s;
+  if (!ddFocus('dd-margin')) $('dd-margin').value = DD.margin_s; if (!ddFocus('dd-max')) $('dd-max').value = DD.max_run_s; if (!ddFocus('dd-gr')) $('dd-gr').value = String(DD.grasp_reset || 0);
   ddFill();
   const mine = inf.running && inf.run === p.run && inf.ckpt === p.ckpt && DDC.every(c => (inf[c + '_run'] || '') === (DD.subtask === '2.2' ? p[c + '_run'] || '' : '') && (!inf[c + '_run'] || (inf[c + '_ckpt'] || '') === (p[c + '_ckpt'] || '')));
   $('dd-launch-st').textContent = !inf.running ? 'No policy launch.' : inf.preview ? 'A PREVIEW launch runs: nothing reaches the arm.' : (mine ? 'Live launch with this policy' : `Live launch with another policy (${inf.run})`) + (inf.node_ready ? ', loaded.' : ', loading…');
@@ -2152,6 +2171,7 @@ function renderDemo(s) {
     const ta = cur.ta_at_s == null ? `<b>Press TA clock started</b> when the TA starts the clock. Without it the policy stops after ${DD.max_run_s} s.`
       : cur.ta_left_s > 0 ? `TA clock: <b>${cur.ta_left_s.toFixed(0)} s left</b>.` : `TA's 30 s are over: the policy stops ${DD.margin_s} s after.`;
     sub = `${esc(seen)}<br>${ta}`;
+    const g = polGrNote(inf); if (g && (g.cls || inf.grasp.returns.length)) sub += '<br>' + g.text;
   } else if (!inf.running) { state = 'Start the launch'; sub = 'Choose the subtask and its policy, then press Start launch.'; }
   else if (inf.preview) { state = 'Preview launch running'; cls = 'warn'; sub = 'Stop it and press Start launch: a preview sends nothing to the arm.'; }
   else if (!inf.node_ready) { state = 'Loading the policy…'; cls = 'warn'; }

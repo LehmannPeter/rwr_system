@@ -277,6 +277,28 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      backbones (`share_frozen_backbones` in `experiments/model_inference_node.py`; identical actions, checked on
      the CPU with Ohm, Poincare and Roentgen), because four separate policies need about 10 GB and the GPU has 8.
      The policy card (card 4) still only offers the red policy, but shows what a launch from the Demo day card loaded.
+   - **Failed-grasp check** (since 2026-12-07, off by default): *Back to the center pose after N failed grasps in a
+     row* (off, 2-6), read when the launch starts live. **APE does it alone; the inference node is unchanged and is
+     told nothing.** APE reads the policy's hand output (`/policy_inference/actions_hand`, one message per policy step)
+     and the thumb motor's current (`/right/hand/motor_current`) and counts failed grasps: a hand closing in which the
+     thumb motor never drew the current of a held cube, or lost it well before the opening (`grasp_watch.py`). After N
+     in a row it does what a person would do in the page (`GraspGuard` in `server.py`): *Stop policy*, *Move to center*
+     (the Operate card's smooth move, about 10 cm/s, hand open), *Start policy* again with the same policy (with the
+     colour switch: the one that ran, the camera is not asked again). That takes about 4-5 s for a 20 cm way back.
+     Meanwhile the evaluated run and the Demo day run go on as **one run** (clock, live count, recording), and
+     *Start policy* is refused. *Stop policy*, *Stop run* or stopping the launch end it: the move stops and the policy
+     is not started again; so does the end of the TA's time in a Demo day run. If the move is refused (robot not
+     ready, pose unknown), the policy is started again where the arm is. The card says what the check is doing, how
+     many grasps failed in a row and when the arm was sent back; a red note appears when no motor currents arrive
+     (then no grasp is judged and nothing ever happens). The run's `trial.json` gets `grasp_fail_reset` (N),
+     `grasp_returns` (`at_s`, `took_s`, `result`, `inference_log`) and `grasp_counts`. The node begins a new log
+     file at every start, so a run with a move back has more than one inference log: `inference_log` is the first,
+     the later ones are in `grasp_returns`; *Upload to the Training machine* handles only the first (the others stay
+     on this PC). Not in preview, not in teleop recovery mode. It does not see a pass over the cube without closing
+     the hand. On the 395 saved robot runs (up to 2026-12-07) the rule would have acted in 74 runs with N = 3 and in
+     45 with N = 4, but within the first 30 s of a run only in 25 and 9. After three failed grasps in a row the next
+     one held the cube in 36 % of cases (75 % overall).
+     **Not yet tried on the robot.** Tests: `tests/test_grasp_watch.py`, `tests/test_demo_day.py`.
    - APE stops a live policy by itself when the robot leaves Ready (reflex, stop button,
      controller gone), so no targets pile up for the next controller start. Stop policy
      makes the arm hold its last target; it is not a safety stop.
@@ -439,6 +461,11 @@ APE's test servers use; while the demo APE runs, start test servers on another p
   The impedance path is used only while demo mode is on.
 - **Start launch** starts the policy launch LIVE with the subtask's policy (the colour-switch pair for 2.2). Failed
   checks do not block it.
+- **Failed-grasp check** (since 2026-12-07): *Back to the center pose after N failed grasps in a row* under the run
+  buttons (off by default, saved with the card's settings, passed on at *Start launch*); see the policy card's
+  *Failed-grasp check* above. The arm goes back to the **center pose** also when the subtask's start pose is the red
+  drop pose. The Checks table shows whether the running launch has it and whether the motor currents arrive. Only
+  this APE is involved: nothing in the main checkout's ROS code changes.
 - **Checks** (table on the right): controller, end-effector settings, launch and hand, the policy checks of card 4,
   the station check, the target command (2.3), start pose, live count, disk space. **They never block a run**
   (person's decision 2026-12-06): the team decides on the day what to fix.

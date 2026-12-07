@@ -6,7 +6,8 @@ places the cube at a random position; the team then starts the policy (about 10 
 for a red cube, the all-colour policy otherwise): that counts as one policy.
 
 What this module keeps (no ROS here; server.py drives it):
-  - settings: the subtask on show, the policy for each subtask (chosen on demo day, not fixed in code), the start pose
+  - settings: the failed-grasp check for the launch (since 2026-12-07; off by default: after that many failed grasps
+    in a row the inference node moves the arm back to the center pose and the policy continues), the subtask on show, the policy for each subtask (chosen on demo day, not fixed in code), the start pose
     for each subtask (center or the red drop pose), the controller (multipanda or the ROS 1 impedance controller), the
     margin after the TA's 30 s before the policy is stopped, and a longest run for when the TA clock is not marked.
   - runs: per subtask, one entry per run: the evaluated run's id, what the colour switch saw, which policy ran, when
@@ -28,6 +29,7 @@ CONTROLLERS = {"multipanda": "multipanda (MPC, ROS 2)", "impedance": "ROS 1 impe
 START_POSES = {"center": "Center pose", "drop_red": "Red drop pose"}
 DEFAULT_MARGIN_S = 3.0     # the policy stops this long after the TA's 30 s (their clock starts by hand, a little late)
 DEFAULT_MAX_RUN_S = 45.0   # without a TA clock mark: about 10 s of preparation, 30 s, a margin
+GRASP_RESET_CHOICES = (0, 2, 3, 4, 5, 6)   # failed-grasp check of the launch: failed grasps in a row before the arm goes back; 0 = off
 
 
 class DemoError(Exception):
@@ -59,6 +61,7 @@ class DemoDay:
         self.controller = "multipanda"
         self.margin_s = DEFAULT_MARGIN_S
         self.max_run_s = DEFAULT_MAX_RUN_S
+        self.grasp_reset = 0
         self.presets = {s: _preset() for s in SUBTASKS}
         self.runs = {s: [] for s in SUBTASKS}
         self.archived = []
@@ -80,6 +83,7 @@ class DemoDay:
             self.max_run_s = _num(data.get("max_run_s", DEFAULT_MAX_RUN_S), 10, 600, "longest run")
         except DemoError:
             pass
+        self.grasp_reset = data.get("grasp_reset") if data.get("grasp_reset") in GRASP_RESET_CHOICES else 0
         for s in SUBTASKS:
             p = (data.get("presets") or {}).get(s) or {}
             self.presets[s] = {**_preset(), **{k: str(v) for k, v in p.items() if k in _preset()}}
@@ -94,7 +98,7 @@ class DemoDay:
 
     def _save(self):
         data = {"on": self.on, "subtask": self.subtask, "controller": self.controller, "margin_s": self.margin_s,
-                "max_run_s": self.max_run_s, "presets": self.presets, "runs": self.runs, "archived": self.archived}
+                "max_run_s": self.max_run_s, "grasp_reset": self.grasp_reset, "presets": self.presets, "runs": self.runs, "archived": self.archived}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=1))
@@ -102,7 +106,7 @@ class DemoDay:
 
     # -- settings ------------------------------------------------------------------------------------------------
     def set(self, body):
-        """Change settings from the page: on, subtask, controller, margin_s, max_run_s, preset {subtask, run, ckpt,
+        """Change settings from the page: on, subtask, controller, margin_s, max_run_s, grasp_reset, preset {subtask, run, ckpt,
         red_run, red_ckpt, blue_run, blue_ckpt, yellow_run, yellow_ckpt, start_pose}. Not during a run (except on/off of nothing)."""
         with self._lock:
             if self.current and any(k in body for k in ("subtask", "controller", "preset")):
@@ -121,6 +125,14 @@ class DemoDay:
                 self.margin_s = _num(body["margin_s"], 0, 30, "Margin after the 30 s")
             if "max_run_s" in body:
                 self.max_run_s = _num(body["max_run_s"], 10, 600, "Longest run")
+            if "grasp_reset" in body:
+                try:
+                    v = int(body["grasp_reset"] or 0)
+                except (TypeError, ValueError):
+                    v = None
+                if v not in GRASP_RESET_CHOICES:
+                    raise DemoError("Failed-grasp check: off, or 2 to 6 failed grasps in a row.")
+                self.grasp_reset = v
             p = body.get("preset")
             if isinstance(p, dict):
                 s = p.get("subtask", self.subtask)
@@ -285,6 +297,7 @@ class DemoDay:
                     for s, rs in self.runs.items()}
             return {"on": self.on, "subtask": self.subtask, "subtasks": SUBTASKS, "controller": self.controller,
                     "controllers": CONTROLLERS, "start_poses": START_POSES, "margin_s": self.margin_s, "max_run_s": self.max_run_s,
+                    "grasp_reset": self.grasp_reset, "grasp_reset_choices": GRASP_RESET_CHOICES,
                     "runs_per_subtask": RUNS_PER_SUBTASK, "ta_seconds": TA_SECONDS, "presets": self.presets, "runs": runs,
                     "medians": {s: self.median(s) for s in SUBTASKS}, "current": cur, "message": self.message,
                     "archived": len(self.archived)}
