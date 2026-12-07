@@ -50,6 +50,7 @@ def launch_setup(context, *args, **kwargs):
             "allow_arm_init": LaunchConfiguration("allow_arm_init").perform(context) == "true",
             "arm_init_pose": ParameterValue(LaunchConfiguration("arm_init_pose"), value_type=str),
             "log_images": LaunchConfiguration("log_images").perform(context) == "true",
+            "grasp_fail_reset": int(LaunchConfiguration("grasp_fail_reset").perform(context) or 0),
          }]
     )
 
@@ -149,6 +150,13 @@ def generate_launch_description():
         description="Operator-confirmed [x, y, z, qx, qy, qz, qw] in the configured arm command frame.",
     )
 
+    grasp_fail_reset_arg = DeclareLaunchArgument(
+        "grasp_fail_reset",
+        default_value="0",
+        description="Failed-grasp check: after this many failed grasps in a row the running policy is paused, the arm goes "
+                    "back to arm_init_pose and the policy continues (needs allow_arm_init and arm_init_pose). 0 = off.",
+    )
+
     recovery_dataset_arg = DeclareLaunchArgument(
         "recovery_dataset",
         default_value="",
@@ -188,5 +196,6 @@ def generate_launch_description():
         preview_arg,
         allow_arm_init_arg,
         arm_init_pose_arg,
+        grasp_fail_reset_arg,
         OpaqueFunction(function=launch_setup)
     ])

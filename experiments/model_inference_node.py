@@ -17,6 +17,12 @@ Colour switch (since 2026-12-04): with red_policy_ckpt_path set, a second policy
 "start red" runs it, "start" runs the policy of policy_ckpt_path as always. The node does not decide which one: APE
 looks at the workspace camera at Start policy and sends "start red" for a red cube (ape_ui/colour_switch.py). Both
 policies must use the same inference config, and neither may take the target-colour command.
+
+Failed-grasp check (since 2026-12-07, off by default): with grasp_fail_reset:=N (N > 0, live, allow_arm_init and
+arm_init_pose set) the node counts failed grasps while the policy runs (src/common/grasp_watch.py: a hand closing
+during which the thumb motor never drew the current of a held cube). After N in a row it pauses the policy, opens the
+hand, moves the arm to arm_init_pose, drops the policy's plans and lets the policy continue. The policy stays
+"started" throughout: nothing is stopped, and a Stop command ends the move too.
 """
 import time
 import numpy as np
@@ -40,10 +46,17 @@ import yaml
 
 from faive_system.src.common.ros_utils import numpy_to_float32_multiarray, float32_multiarray_to_numpy
 from faive_system.src.common import task_command
+from faive_system.src.common.grasp_watch import GraspWatch, THUMB_JOINT, step_toward
 from srl_il.export.policy import get_policy_from_ckpt
 from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy, HistoryPolicy
 
 import h5py
+
+# Failed-grasp check: the move back to the start pose. Each step commands a pose at most this far from the measured one
+# (the running policies command 5.5 cm / 0.17 rad ahead of the arm at the median, 14 cm / 0.32 rad at the 90th
+# percentile: 395 robot runs up to 2026-12-07), until the arm is within the tolerance or the time is up; then the
+# policy continues from wherever the arm is. Override in the inference config under grasp_fail_return.
+GRASP_RETURN = {"lead_m": 0.05, "lead_rad": 0.15, "reach_m": 0.02, "reach_rad": 0.15, "timeout_s": 6.0, "current_max_age_s": 0.5}
 
 # An arm action's quaternion is rescaled to length 1 before it is sent. The temporal ensembling averages the predicted
 # chunks number by number, and an average of unit quaternions is a little shorter than 1 (more so the more the chunks
@@ -158,6 +171,7 @@ class PolicyPlayerAgent(Node):
         # minute with them). APE's teleop recovery mode sets it, because the Robot PC's disk fills up during long sittings.
         self.declare_parameter("log_images", True)
 
+        self.declare_parameter("grasp_fail_reset", 0)   # failed grasps in a row before the arm goes back to arm_init_pose; 0 = off
         self.declare_parameter("inference_cfg_file", "")
         self.policy_ckpt_path = self.get_parameter("policy_ckpt_path").value
         self.red_policy_ckpt_path = self.get_parameter("red_policy_ckpt_path").value
@@ -182,6 +196,9 @@ class PolicyPlayerAgent(Node):
         self.observations_cfg = inference_config["observations"]  # obs_key -> ros topic
         self.actions_cfg = inference_config["actions"]
         self.arm_command_frame = inference_config.get("arm_command_frame")
+        self.grasp_return_cfg = {**GRASP_RETURN, **{k: float(v) for k, v in (inference_config.get("grasp_fail_return") or {}).items() if k in GRASP_RETURN}}
+        open_pose = inference_config.get("hand_open_pose")
+        self.hand_open_pose = np.asarray(open_pose, dtype=np.float32) if open_pose and len(open_pose) == self.hand_qpos_dim else None
 
         self.lock = Lock()
         self.observation_callbacks = MutuallyExclusiveCallbackGroup()
@@ -275,6 +292,29 @@ class PolicyPlayerAgent(Node):
         self.arm_init_settled_at = None
         self.arm_init_failed = False
 
+        # --- Failed-grasp check (src/common/grasp_watch.py) ---
+        fails = int(self.get_parameter("grasp_fail_reset").value or 0)
+        self.grasp_watch = None
+        self.grasp_return_deadline = None   # set while the arm is on its way back to the start pose
+        self.grasp_return_started = None
+        self.grasp_returns = []             # log step numbers at which a return began (kept in the run's log)
+        self.thumb_current = None           # (mA, arrival time)
+        if fails > 0:
+            why = ("preview" if self.preview else "allow_arm_init is off or arm_init_pose is missing" if self.arm_init_target is None
+                   else "no actions_arm / actions_hand output" if not {"actions_arm", "actions_hand"} <= set(self.control_pubs) else "")
+            if why:
+                self.get_logger().warn(f"Grasp check: off ({why}).")
+            else:
+                self.grasp_watch = GraspWatch(fails)
+                topic = inference_config.get("hand_current_topic", "/right/hand/motor_current")
+                self.current_sub = self.create_subscription(
+                    Float32MultiArray, topic, self.hand_current_callback, 10, callback_group=self.observation_callbacks,
+                )
+                self.get_logger().info(
+                    f"Grasp check: on. After {fails} failed grasps in a row the arm goes back to the start pose "
+                    f"(thumb current from {topic})."
+                )
+
         # --- Command Subscriber ---
         self.command_sub = self.create_subscription(
             ROSString, "/model_inference_command", self.command_callback, 10
@@ -308,6 +348,10 @@ class PolicyPlayerAgent(Node):
                 self.policy.reset_policy()
                 self.policy_stamp = None
                 self.task_running_colour = None
+                self.grasp_return_deadline = None
+                self.grasp_returns = []
+                if self.grasp_watch is not None:
+                    self.grasp_watch.reset()
                 self.running_policy = True
                 if len(self.policies) > 1:   # APE reads which one runs from this line
                     self.get_logger().info(f"Policy started. Running the {which or 'main'} policy: {self.active_ckpt_path}")
@@ -318,6 +362,7 @@ class PolicyPlayerAgent(Node):
                 self.abort_arm_init("stopped by operator")
             if self.running_policy:
                 self.running_policy = False
+                self.grasp_return_deadline = None   # a move back to the start pose ends here too
                 self.stop_logging()
                 self.get_logger().info("Policy stopped.")
         elif command == "reset":
@@ -478,6 +523,75 @@ class PolicyPlayerAgent(Node):
         self.control_pubs["actions_arm"].publish(
             self.pose_message(next_pose, self.get_clock().now().to_msg())
         )
+
+    def hand_current_callback(self, msg: Float32MultiArray):
+        values = float32_multiarray_to_numpy(msg)
+        if len(values) > THUMB_JOINT:
+            self.thumb_current = (float(values[THUMB_JOINT]), time.monotonic())
+
+    def grasp_check(self, action_dict):
+        """After a published policy step: judge a hand opening, and start the move back when enough grasps failed."""
+        hand = action_dict.get("actions_hand")
+        if hand is None:
+            return
+        current = self.thumb_current
+        fresh = current is not None and time.monotonic() - current[1] <= self.grasp_return_cfg["current_max_age_s"]
+        outcome = self.grasp_watch.step(float(np.mean(hand)), current[0] if fresh else None)
+        if outcome:
+            self.get_logger().info(f"Grasp check: grasp {outcome} ({self.grasp_watch.streak} failed in a row).")
+        if self.grasp_watch.due:
+            self.grasp_watch.clear_streak()
+            self.grasp_return_started = time.monotonic()
+            self.grasp_return_deadline = self.grasp_return_started + self.grasp_return_cfg["timeout_s"]
+            self.grasp_returns.append(self.step_idx)
+            if self.log_file is not None:
+                self.log_file.attrs["grasp_return_steps"] = np.asarray(self.grasp_returns, dtype=np.int64)
+            self.get_logger().info(
+                f"Grasp check: {self.grasp_watch.limit} failed grasps in a row. Moving back to the start pose."   # APE counts this line
+            )
+
+    def end_grasp_return(self, how):
+        """The policy takes over again, with no plan left from before the move."""
+        took = time.monotonic() - self.grasp_return_started
+        self.grasp_return_deadline = None
+        self.policy.reset_policy()
+        self.policy_stamp = None
+        self.task_running_colour = None
+        self.get_logger().info(f"Grasp check: {how} after {took:.1f} s. The policy continues.")
+
+    def run_grasp_return(self):
+        """One step of the move back to the start pose (arm_init_pose) with the hand open."""
+        cfg = self.grasp_return_cfg
+        deadline = self.grasp_return_deadline
+        if deadline is None:   # a Stop command arrived in between
+            return
+        if time.monotonic() >= deadline:
+            self.end_grasp_return(f"start pose not reached within {cfg['timeout_s']:g} s, move ended")
+            return
+        with self.lock:
+            current = self.obs_values["qpos_arm"]
+            stamp = self.obs_stamps["qpos_arm"]
+            frame = self.arm_observation_frames.get("qpos_arm")
+        if (
+            current is None or not np.isfinite(current).all()
+            or not np.isclose(np.linalg.norm(current[3:]), 1.0, atol=0.001)
+            or self.observation_problems({"qpos_arm": stamp})
+            or frame != self.arm_command_frame
+        ):
+            # No command without a fresh measured pose. The policy pauses on the same condition, so it is safe to hand back.
+            self.end_grasp_return("arm feedback missing or stale, move ended")
+            return
+        next_pose, distance, angle = step_toward(current, self.arm_init_target, cfg["lead_m"], cfg["lead_rad"])
+        if distance <= cfg["reach_m"] and angle <= cfg["reach_rad"]:
+            self.end_grasp_return("back at the start pose")
+            return
+        stamp = self.get_clock().now().to_msg()
+        messages = {"actions_arm": self.pose_message(next_pose, stamp)}
+        if self.hand_open_pose is not None:
+            messages["actions_hand"] = numpy_to_float32_multiarray(self.hand_open_pose)
+        for key, msg in messages.items():
+            self.action_pubs[key].publish(msg)
+            self.control_pubs[key].publish(msg)
 
     def pose_message(self, action, stamp):
         msg = PoseStamped()
@@ -667,6 +781,9 @@ class PolicyPlayerAgent(Node):
             return
         if not self.running_policy:
             return
+        if self.grasp_return_deadline is not None:
+            self.run_grasp_return()
+            return
 
         obs_dict, stamp_dict = self.get_current_observations()
         problems = self.observation_problems(stamp_dict)
@@ -737,6 +854,8 @@ class PolicyPlayerAgent(Node):
                         dbg_group.create_dataset(f"{k}", data=v)
             self.log_file.flush()
             self.step_idx += 1
+        if self.grasp_watch is not None:
+            self.grasp_check(action_dict)
 
 def main(args=None):
     rclpy.init(args=args)
