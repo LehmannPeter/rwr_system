@@ -39,9 +39,14 @@ def test_settings_validate_and_persist(tmp_path):
     assert not d.on and d.subtask == "2.2" and d.controller == "multipanda"
     d.set({"on": True, "subtask": "2.1", "controller": "impedance", "margin_s": 2,
            "preset": {"run": "A", "ckpt": "checkpoints/best_model.pth", "red_run": "R", "red_ckpt": "x", "start_pose": "drop_red"}})
-    assert d.preset("2.1") == {"run": "A", "ckpt": "checkpoints/best_model.pth", "red_run": "", "red_ckpt": "", "start_pose": "drop_red"}   # no switch outside 2.2
+    assert d.preset("2.1") == {"run": "A", "ckpt": "checkpoints/best_model.pth", "red_run": "", "red_ckpt": "", "blue_run": "", "blue_ckpt": "",
+                               "yellow_run": "", "yellow_ckpt": "", "start_pose": "drop_red"}   # no switch outside 2.2
+    d.set({"preset": {"subtask": "2.1", "blue_run": "B", "blue_ckpt": "x", "yellow_run": "Y", "yellow_ckpt": "y"}})
+    assert d.preset("2.1")["blue_run"] == d.preset("2.1")["yellow_ckpt"] == ""
     d.set({"preset": {"subtask": "2.2", "run": "B", "red_run": "R", "red_ckpt": "c"}})
     assert d.preset("2.2")["red_run"] == "R"
+    d.set({"preset": {"subtask": "2.2", "blue_run": "Bl", "blue_ckpt": "b", "yellow_run": "Ye", "yellow_ckpt": "y"}})
+    assert (d.preset("2.2")["blue_run"], d.preset("2.2")["yellow_ckpt"], d.preset("2.2")["red_run"]) == ("Bl", "y", "R")
     for bad in ({"subtask": "9"}, {"controller": "x"}, {"margin_s": 99}, {"max_run_s": 1}, {"preset": {"start_pose": "moon"}}):
         with pytest.raises(D.DemoError):
             d.set(bad)

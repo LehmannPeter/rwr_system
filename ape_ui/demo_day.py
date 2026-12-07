@@ -35,7 +35,8 @@ class DemoError(Exception):
 
 
 def _preset():
-    return {"run": "", "ckpt": "", "red_run": "", "red_ckpt": "", "start_pose": "center"}
+    return {"run": "", "ckpt": "", "red_run": "", "red_ckpt": "", "blue_run": "", "blue_ckpt": "",
+            "yellow_run": "", "yellow_ckpt": "", "start_pose": "center"}
 
 
 def _num(value, lo, hi, what):
@@ -102,7 +103,7 @@ class DemoDay:
     # -- settings ------------------------------------------------------------------------------------------------
     def set(self, body):
         """Change settings from the page: on, subtask, controller, margin_s, max_run_s, preset {subtask, run, ckpt,
-        red_run, red_ckpt, start_pose}. Not during a run (except on/off of nothing)."""
+        red_run, red_ckpt, blue_run, blue_ckpt, yellow_run, yellow_ckpt, start_pose}. Not during a run (except on/off of nothing)."""
         with self._lock:
             if self.current and any(k in body for k in ("subtask", "controller", "preset")):
                 raise DemoError("A run is going on. Stop it first.")
@@ -129,7 +130,8 @@ class DemoDay:
                     raise DemoError("Unknown start pose.")
                 self.presets[s].update({k: str(v or "") for k, v in p.items() if k in _preset()})
                 if s != "2.2":   # the colour switch is for subtask 2.2 only
-                    self.presets[s]["red_run"] = self.presets[s]["red_ckpt"] = ""
+                    for c in ("red", "blue", "yellow"):
+                        self.presets[s][f"{c}_run"] = self.presets[s][f"{c}_ckpt"] = ""
             self._save()
 
     def preset(self, subtask=None):

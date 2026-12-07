@@ -18,6 +18,9 @@ slope are ignored, so a cube at the foot of its own slope keeps its floor-side p
 not found. Over the frames: the colour found in most frames wins if it is found in at least MIN_FRAMES frames and in at
 least MAJORITY of the frames where any cube was found; otherwise the colour is unclear (None).
 
+Since 2026-12-07 a blue and a yellow specialist can be loaded as well (choose, `specialists`): a colour with its own
+specialist starts that one; a colour without one, and an unclear colour, start the all-colour policy as before.
+
 Limits: assumes the arena at its marked position; a red cube touching the red slope can come out unclear (and the
 all-colour policy runs). No ROS here: the caller hands in camera frames."""
 import time
@@ -45,6 +48,7 @@ OWN_CUT, OWN_INSIDE = 3.0, 6.0   # px: mask cut this far inside the own-colour s
 # low over the cube gain from more frames. No frames within MAX_WAIT_S: unclear.
 FIRST_FRAMES, MAX_FRAMES, MAX_WAIT_S = 5, 10, 2.0
 RED, OTHER = "red", "other"   # which policy runs
+COLOURS = ("red", "blue", "yellow")   # since 2026-12-07 each colour may have its own specialist policy; OTHER is the fallback
 
 
 def _mask(hsv, spec):
@@ -104,12 +108,14 @@ def decide(per_frame):
     return (best if ok else None), votes, any_
 
 
-def choose(colour):
-    """Which policy runs for a detected colour: RED only for a red cube, OTHER (the all-colour policy) for everything else."""
-    return RED if colour == "red" else OTHER
+def choose(colour, specialists=(RED,)):
+    """Which policy runs for a detected colour: the colour's own specialist when one is loaded (`specialists`, default
+    red only), OTHER (the all-colour policy) for every other colour and whenever the colour is unclear (None)."""
+    return colour if colour in specialists else OTHER
 
 
-def collect(latest, since=None, first=FIRST_FRAMES, most=MAX_FRAMES, max_wait=MAX_WAIT_S, sleep=time.sleep, clock=time.time):
+def collect(latest, since=None, first=FIRST_FRAMES, most=MAX_FRAMES, max_wait=MAX_WAIT_S, sleep=time.sleep, clock=time.time,
+            specialists=(RED,)):
     """Decide the cube colour from camera frames that arrive after `since` (default: now).
 
     latest() -> (arrival time, BGR image) of the newest frame, or None. Every frame is used once (by its arrival time).
@@ -139,7 +145,7 @@ def collect(latest, since=None, first=FIRST_FRAMES, most=MAX_FRAMES, max_wait=MA
         colour = None   # too few to trust
     elif colour is None:
         problem = "no single cube colour was clear"
-    return {"colour": colour, "policy": choose(colour), "votes": votes, "frames": len(per_frame), "frames_any": any_,
+    return {"colour": colour, "policy": choose(colour, specialists), "votes": votes, "frames": len(per_frame), "frames_any": any_,
             "seconds": round(clock() - t0, 2), "problem": problem}
 
 
@@ -157,10 +163,10 @@ class Watch:
     def clear(self):
         self.results = []
 
-    def info(self, now=None):
+    def info(self, now=None, specialists=(RED,)):
         now = time.time() if now is None else now
         recent = [r for t, r in self.results if now - t <= self.max_age]
         if not recent:
             return None
         colour, votes, any_ = decide(recent)
-        return {"colour": colour, "policy": choose(colour), "votes": votes, "frames": len(recent), "frames_any": any_}
+        return {"colour": colour, "policy": choose(colour, specialists), "votes": votes, "frames": len(recent), "frames_any": any_}

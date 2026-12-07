@@ -268,6 +268,15 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      red"`) is recorded too, but without a camera decision. Not with policies that take the target-colour command.
      Detector tested on 253 robot trials and 600 demos: no wrong colour; the normal trials 136 right, 1 unclear (red
      cube, so the all-colour policy). It assumes the arena at its marked position. Test: `tests/test_colour_switch.py`.
+     **Blue and yellow specialists (since 2026-12-07, Demo day card only):** subtask 2.2's preset has an optional
+     policy *for a blue cube* and *for a yellow cube* next to the red one (`blue_policy_ckpt_path:=`,
+     `yellow_policy_ckpt_path:=`, `start blue`, `start yellow`). A cube whose colour has its own policy starts that
+     one; a colour left on "choose…", an unclear picture and a missing camera image start the first policy (the
+     all-colour one). Any of the three may be left out. `procs.inference.specialists` in `/api/status` lists what
+     the launch loaded. With three or more policies in one launch the inference node shares their frozen DINOv2
+     backbones (`share_frozen_backbones` in `experiments/model_inference_node.py`; identical actions, checked on
+     the CPU with Ohm, Poincare and Roentgen), because four separate policies need about 10 GB and the GPU has 8.
+     The policy card (card 4) still only offers the red policy, but shows what a launch from the Demo day card loaded.
    - APE stops a live policy by itself when the robot leaves Ready (reflex, stop button,
      controller gone), so no targets pile up for the next controller start. Stop policy
      makes the arm hold its last target; it is not a safety stop.
@@ -420,7 +429,8 @@ APE's test servers use; while the demo APE runs, start test servers on another p
 
 - **Demo mode on/off** (button in the card header). While it is on, background encoding and copying wait.
 - **Subtask** 2.1 / 2.2 / 2.3, each with its own **policy and checkpoint** (chosen on the day, saved in
-  `<workspace>/work/demo_day.json`), for 2.2 also the red policy of the colour switch, and the **start pose**
+  `<workspace>/work/demo_day.json`), for 2.2 also the colour switch's red policy and, optionally, a blue and a yellow one (colours without their own
+  policy and unclear pictures run the first policy), and the **start pose**
   (center pose or red drop pose).
 - **Controller:** multipanda (default) or the ROS 1 impedance controller (`experiments/ROS1_IMPEDANCE.md`). With the
   impedance controller the NUC side is started by hand (three terminals), then *Start relay* in the card starts

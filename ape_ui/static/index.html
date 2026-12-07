@@ -246,6 +246,10 @@ input[type=range] { width: 100%; }
         <label>Checkpoint <select id="dd-ckpt" style="max-width:200px"></select></label>
         <span class="row" id="dd-red" hidden style="gap:6px 14px">for a red cube <label>Policy <select id="dd-red-run" style="max-width:300px"></select></label>
           <label>Checkpoint <select id="dd-red-ckpt" style="max-width:200px"></select></label></span>
+        <span class="row" id="dd-blue" hidden style="gap:6px 14px" title="Optional. A blue cube starts this policy; left on 'choose…', a blue cube starts the first policy (the all-colour one), as does every cube whose colour is unclear.">for a blue cube <label>Policy <select id="dd-blue-run" style="max-width:300px"></select></label>
+          <label>Checkpoint <select id="dd-blue-ckpt" style="max-width:200px"></select></label></span>
+        <span class="row" id="dd-yellow" hidden style="gap:6px 14px" title="Optional. A yellow cube starts this policy; left on 'choose…', a yellow cube starts the first policy (the all-colour one), as does every cube whose colour is unclear.">for a yellow cube <label>Policy <select id="dd-yellow-run" style="max-width:300px"></select></label>
+          <label>Checkpoint <select id="dd-yellow-ckpt" style="max-width:200px"></select></label></span>
         <label>Start pose <select id="dd-pose"></select></label>
       </div>
       <div class="row" style="margin-top:8px; gap:8px; flex-wrap:wrap">
@@ -1576,11 +1580,12 @@ function polView(p, robot) {   // what the loaded policy is doing, for this card
 }
 const SWC = {red: 'red', blue: 'blue', yellow: 'yellow'};
 function polSwitchNote(p) {   // colour switch: the pair that is loaded, what the camera shows now, and what the last start chose
-  const which = pol => pol === 'red' ? `the <b>red</b> policy (${polShort(p.red_run)})` : `the <b>all-colour</b> policy (${polShort(p.run)})`;
+  const which = pol => p[pol + '_run'] ? `the <b>${esc(pol)}</b> policy (${polShort(p[pol + '_run'])})` : `the <b>all-colour</b> policy (${polShort(p.run)})`;
+  const own = ['red', 'blue', 'yellow'].filter(c => p[c + '_run']), rest = ['red', 'blue', 'yellow'].filter(c => !p[c + '_run']);
   const seen = d => d.colour ? `<b>${SWC[d.colour] || esc(d.colour)}</b> cube (${d.votes[d.colour]} of ${d.frames} images)` : `colour <b>unclear</b>${d.problem ? ' (' + esc(d.problem) + ')' : ''}`;
-  let html = `<b>Colour switch.</b> Red cube: ${which('red')}. Blue, yellow or unclear: ${which('other')}.`;
+  let html = `<b>Colour switch.</b> ${own.map(c => c[0].toUpperCase() + c.slice(1) + ' cube: ' + which(c) + '.').join(' ')} ${rest.concat(['unclear']).join(', ').replace(/^./, x => x.toUpperCase())}: ${which('other')}.`;
   if (p.policy_on && p.switch) html += `<br>This run: ${seen(p.switch)}, so ${which(p.switch.policy)} runs.`;
-  else if (p.policy_on && p.active) html += `<br>This run: ${which(p.active === 'red' ? 'red' : 'other')} runs (started outside this page: the camera was not asked).`;
+  else if (p.policy_on && p.active) html += `<br>This run: ${which(p.active)} runs (started outside this page: the camera was not asked).`;
   else if (p.switch_now) html += `<br>The workspace camera shows now: ${seen(p.switch_now)}. Start policy looks again and would start ${which(p.switch_now.policy)} for this picture.`;
   else if (p.node_ready) html += '<br>No workspace camera image yet. Without one, Start policy starts the all-colour policy.';
   if (!p.policy_on && p.switch) html += `<br>Last start: ${seen(p.switch)}, ${which(p.switch.policy)}.`;
@@ -1632,7 +1637,7 @@ function renderPolicy(s) {
     if (p.policy_on && p.slow) notes += W('warn', `The policy needed more than 0.2 s for a step ${p.slow} time${p.slow === 1 ? '' : 's'} since it was started. The graphics card is busy or too slow for this policy; the motion will stall.`);
     if (p.init.startsWith('failed')) notes += W('warn', 'The arm did not reach ' + polInitWhat(p) + ': ' + esc(p.init.slice(8)) + '.');
     if (p.init === 'done' && !p.policy_on) notes += W('warn', 'The arm is at ' + polInitWhat(p) + '.').replace('note warn', 'note" style="background:var(--ok-bg); color:var(--ok)');
-    if (p.red_run) notes += `<div class="note" style="border:1px solid var(--line)">${polSwitchNote(p)}</div>`;
+    if (p.red_run || p.blue_run || p.yellow_run) notes += `<div class="note" style="border:1px solid var(--line)">${polSwitchNote(p)}</div>`;
     if (!p.preview && s.disk_free_gb < 20) notes += W('warn', `Only ${s.disk_free_gb} GB of disk space left, and a running policy logs about 1.4 GB per minute.`);
   } else {
     if (ext) notes += W('warn', 'A policy launch is running in a terminal outside this page. Stop it there (Ctrl-C) before starting one here.');
@@ -1653,7 +1658,7 @@ async function loadEval() {
   try { const r = await fetch('/api/eval', {cache: 'no-store'}); if (r.ok) { EVL = await r.json(); renderEvalLists(); } } catch (e) {}
 }
 const evShort = t => esc((t.run || '').replace(/^(\d{8}-\d{6})_.*/, '$1')) + ' · ' + esc((t.ckpt || '').replace(/^checkpoints\//, '').replace(/\.pth$/, ''))
-  + (t.colour_switch ? ` <span class="muted" title="Started by the colour switch: the camera saw ${esc(t.colour_switch.colour || 'no clear colour')}, so the ${t.colour_switch.policy === 'red' ? 'red' : 'all-colour'} policy ran.">· switch: ${esc(t.colour_switch.colour || 'unclear')}</span>` : '');
+  + (t.colour_switch ? ` <span class="muted" title="Started by the colour switch: the camera saw ${esc(t.colour_switch.colour || 'no clear colour')}, so the ${t.colour_switch.policy === 'other' ? 'all-colour' : esc(t.colour_switch.policy || '')} policy ran.">· switch: ${esc(t.colour_switch.colour || 'unclear')}</span>` : '');
 const evEnd = t => esc((EV && EV.end_reasons[t.end_reason]) || t.end_reason || '');
 const evCounting = t => !t.live && !!(t.detection && t.detection.state === 'running');   // no live count: wait for the count from the video
 const evDiffer = t => !!(t.live && t.detection && t.detection.state === 'done' && !t.detection.problem && t.detection.placed.length !== t.live.placed.length);
@@ -2037,6 +2042,7 @@ function ddFill() {
   const set = (id, html, value) => { const el = $(id); if (ddFocus(id)) return; setOptions(el, html); el.value = value || ''; };
   set('dd-run', all, p.run); set('dd-ckpt', none + ddCkpts(p.run), p.ckpt);
   set('dd-red-run', plain, p.red_run); set('dd-red-ckpt', none + ddCkpts(p.red_run), p.red_ckpt);
+  for (const c of ['blue', 'yellow']) { set(`dd-${c}-run`, plain, p[c + '_run']); set(`dd-${c}-ckpt`, none + ddCkpts(p[c + '_run']), p[c + '_ckpt']); }
   set('dd-pose', Object.entries(DD.start_poses).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join(''), p.start_pose);
   set('dd-ctrl', Object.entries(DD.controllers).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join(''), DD.controller);
 }
@@ -2048,6 +2054,12 @@ $('dd-run').onchange = e => ddPreset({run: e.target.value, ckpt: ddFirstCkpt(e.t
 $('dd-ckpt').onchange = e => ddPreset({ckpt: e.target.value});
 $('dd-red-run').onchange = e => ddPreset({red_run: e.target.value, red_ckpt: ddFirstCkpt(e.target.value)});
 $('dd-red-ckpt').onchange = e => ddPreset({red_ckpt: e.target.value});
+for (const c of ['blue', 'yellow']) {   // colour switch: optional specialists for a blue and a yellow cube (since 2026-12-07)
+  $(`dd-${c}-run`).onchange = e => ddPreset({[c + '_run']: e.target.value, [c + '_ckpt']: ddFirstCkpt(e.target.value)});
+  $(`dd-${c}-ckpt`).onchange = e => ddPreset({[c + '_ckpt']: e.target.value});
+}
+const DDC = ['red', 'blue', 'yellow'];
+const ddSpec = p => DD.subtask === '2.2' ? DDC.filter(c => p[c + '_run']) : [];   // the colours that have their own policy in this preset
 $('dd-pose').onchange = e => ddPreset({start_pose: e.target.value});
 $('dd-ctrl').onchange = e => ddSet({controller: e.target.value});
 $('dd-margin').onchange = e => ddSet({margin_s: e.target.value});
@@ -2055,10 +2067,13 @@ $('dd-max').onchange = e => ddSet({max_run_s: e.target.value});
 $('dd-launch').onclick = async () => {
   const p = ddP();
   if (!p.run || !p.ckpt) return toast('Choose the policy and checkpoint first.');
-  if (DD.subtask === '2.2' && p.red_run && !p.red_ckpt) return toast('Choose the red policy\'s checkpoint too.');
-  if (!confirm(`Start the policy launch LIVE for subtask ${DD.subtask}?\n\n${p.run}${p.red_run ? '\nred cube: ' + p.red_run : ''}\n\nThe ORCA hand moves to neutral. Failed checks do not block it.`)) return;
+  const spec = ddSpec(p), noCkpt = spec.find(c => !p[c + '_ckpt']);
+  if (noCkpt) return toast(`Choose the ${noCkpt} policy's checkpoint too.`);
+  const others = DDC.filter(c => !spec.includes(c));
+  const plan = spec.length ? '\n' + spec.map(c => `${c} cube: ${p[c + '_run']}`).join('\n') + `\n${others.length ? others.join(', ') + ' or ' : ''}unclear colour: the first policy` : '';
+  if (!confirm(`Start the policy launch LIVE for subtask ${DD.subtask}?\n\n${p.run}${plan}\n\nThe ORCA hand moves to neutral. Failed checks do not block it.`)) return;
   const body = {run: p.run, ckpt: p.ckpt, preview: false, override: true};
-  if (DD.subtask === '2.2' && p.red_run) Object.assign(body, {red_run: p.red_run, red_ckpt: p.red_ckpt});
+  for (const c of spec) Object.assign(body, {[c + '_run']: p[c + '_run'], [c + '_ckpt']: p[c + '_ckpt']});
   const r = await post('/api/inference/start', body); if (r) toast('Policy launch starting: loading the policy.', true);
 };
 $('dd-launch-stop').onclick = async () => { if (confirm('Stop the policy launch?')) await post('/api/inference/stop', {}); };
@@ -2119,13 +2134,14 @@ function renderDemo(s) {
   $('dd-subtasks').querySelectorAll('button').forEach(b => b.onclick = () => ddSet({subtask: b.dataset.sub}).then(ddFill));
   const p = ddP(), imp = DD.controller === 'impedance';
   $('dd-red').hidden = DD.subtask !== '2.2';
+  $('dd-blue').hidden = $('dd-yellow').hidden = DD.subtask !== '2.2' || !('blue_run' in p);   // an older server has no blue/yellow slots
   $('dd-relay-box').hidden = $('dd-ctrl-help').hidden = !imp;
   const rl = DD.relay || {};
   $('dd-relay').textContent = rl.running ? 'Stop relay' : 'Start relay';
   $('dd-relay-st').textContent = rl.running ? 'relay running' : rl.exit_code != null ? `relay ended (exit ${rl.exit_code})` : 'relay not running';
   if (!ddFocus('dd-margin')) $('dd-margin').value = DD.margin_s; if (!ddFocus('dd-max')) $('dd-max').value = DD.max_run_s;
   ddFill();
-  const mine = inf.running && inf.run === p.run && inf.ckpt === p.ckpt && (inf.red_run || '') === (DD.subtask === '2.2' ? p.red_run || '' : '');
+  const mine = inf.running && inf.run === p.run && inf.ckpt === p.ckpt && DDC.every(c => (inf[c + '_run'] || '') === (DD.subtask === '2.2' ? p[c + '_run'] || '' : '') && (!inf[c + '_run'] || (inf[c + '_ckpt'] || '') === (p[c + '_ckpt'] || '')));
   $('dd-launch-st').textContent = !inf.running ? 'No policy launch.' : inf.preview ? 'A PREVIEW launch runs: nothing reaches the arm.' : (mine ? 'Live launch with this policy' : `Live launch with another policy (${inf.run})`) + (inf.node_ready ? ', loaded.' : ', loading…');
   $('dd-launch').disabled = !!inf.running; $('dd-launch-stop').disabled = !inf.running || !!cur;
   const n = (DD.runs[DD.subtask] || []).length, per = DD.runs_per_subtask;
@@ -2142,7 +2158,7 @@ function renderDemo(s) {
   else {
     state = n >= per ? `All ${per} runs done` : `Ready for run ${n + 1} of ${per}`; cls = 'ok';
     const sw = inf.switch_now;
-    sub = (sw ? `Camera now: ${sw.colour ? sw.colour + ' cube' : 'no clear cube'} → ${sw.policy === 'red' ? 'red' : 'all-colour'} policy.<br>` : '')
+    sub = (sw ? `Camera now: ${sw.colour ? sw.colour + ' cube' : 'no clear cube'} → ${sw.policy === 'other' ? 'all-colour' : esc(sw.policy)} policy.<br>` : '')
       + `Move the arm to the ${esc(DD.start_poses[p.start_pose].toLowerCase())}, let the TA place the cube, then Start run.`;
   }
   if (DD.message && !cur) sub += `<br><span class="muted">${esc(DD.message)}</span>`;

@@ -453,6 +453,7 @@ class InferenceProc(PtyProcess):
         super().__init__("inference")
         self.preview, self.run, self.ckpt, self.arm_init = True, None, None, False
         self.red_run, self.red_ckpt = None, None   # colour switch: the policy run for a red cube (run, ckpt above: all others)
+        self.spec = {}             # colour switch: colour -> (run, ckpt) of that colour's specialist (red as above; blue, yellow since 2026-12-07)
         self.init_pose = None      # where this launch's init_arm goes: the center pose as [x, y, z, qx, qy, qz, qw]
         self._clear()
 
@@ -473,12 +474,15 @@ class InferenceProc(PtyProcess):
         self.switch = None         # colour switch: the last decision at Start policy (colour_switch.collect)
         self.switch_fresh = False  # the decision was made for the start the node reports next (else it was started elsewhere)
 
-    def begin(self, argv, run, ckpt, preview, arm_init, init_pose=None, red=None):
+    def begin(self, argv, run, ckpt, preview, arm_init, init_pose=None, red=None, spec=None):
         if self.running:
             raise RuntimeError("The policy launch is already running")
         self._clear()
         self.run, self.ckpt, self.preview, self.arm_init = run, ckpt, bool(preview), bool(arm_init)
-        self.red_run, self.red_ckpt = red if red else (None, None)
+        self.spec = {c: tuple(v) for c, v in (spec or {}).items() if c in colour_switch.COLOURS and v}
+        if red:
+            self.spec["red"] = tuple(red)
+        self.red_run, self.red_ckpt = self.spec.get("red", (None, None))
         self.init_pose = list(init_pose) if arm_init and init_pose else None
         self.start(argv, cwd=WORKSPACE, env=ROS_ENV)
 
@@ -490,7 +494,8 @@ class InferenceProc(PtyProcess):
                 self.log_file = line.split("Started new log file:", 1)[1].strip()
             if "Policy started." in line:
                 self.policy_on, self.policy_since, self.pauses, self.last_pause, self.slow, self.note = True, time.time(), 0, None, 0, ""
-                self.active = "red" if "Running the red policy" in line else "main"
+                which = re.search(r"Running the (\w+) policy", line)
+                self.active = which.group(1) if which and which.group(1) in self.spec else "main"
                 if not self.switch_fresh:   # started from a terminal: the camera was not asked for this run
                     self.switch = None
                 self.switch_fresh = False
@@ -523,10 +528,8 @@ class InferenceProc(PtyProcess):
         self.init, self._init_asked = "moving", time.time()
 
     def active_policy(self):
-        """(run, ckpt) of the policy the node runs, or ran last: the red one only when the colour switch started it."""
-        if self.red_run and self.active == "red":
-            return self.red_run, self.red_ckpt
-        return self.run, self.ckpt
+        """(run, ckpt) of the policy the node runs, or ran last: a colour's specialist only when the colour switch started it."""
+        return self.spec.get(self.active, (self.run, self.ckpt))
 
     def node_ready(self):
         """True once the inference node of THIS launch listens for commands: it does so after its policy is loaded.
@@ -543,7 +546,10 @@ class InferenceProc(PtyProcess):
         d.update(
             preview=self.preview, run=self.run, ckpt=self.ckpt, arm_init=self.arm_init,
             red_run=self.red_run, red_ckpt=self.red_ckpt, active=self.active, switch=self.switch,
-            switch_now=switch_view.info() if self.red_run and self.running and not self.policy_on else None,
+            blue_run=self.spec.get("blue", (None, None))[0], blue_ckpt=self.spec.get("blue", (None, None))[1],
+            yellow_run=self.spec.get("yellow", (None, None))[0], yellow_ckpt=self.spec.get("yellow", (None, None))[1],
+            specialists={c: {"run": r, "ckpt": k} for c, (r, k) in self.spec.items()},
+            switch_now=switch_view.info(specialists=tuple(self.spec)) if self.spec and self.running and not self.policy_on else None,
             init_target="center" if self.arm_init and self.init_pose else None, policy_on=self.policy_on and self.running,
             policy_for=(time.time() - self.policy_since) if self.policy_on and self.policy_since else None,
             init=self.init, problems=self.problems, pauses=self.pauses, slow=self.slow, note=self.note,
@@ -1906,7 +1912,7 @@ def switch_watch():
     while True:
         time.sleep(0.5)
         try:
-            if monitor is None or not (inference.running and inference.red_run) or inference.policy_on:
+            if monitor is None or not (inference.running and inference.spec) or inference.policy_on:
                 switch_view.clear()
                 continue
             img = monitor.frame_bgr(CAMERAS[0])
@@ -1918,10 +1924,12 @@ def switch_watch():
 
 def _switch_decide():
     """Colour switch at Start policy: decide the cube colour from the workspace camera images that arrive from now on
-    (0.5 s, up to 1 s if unclear) and say which policy to start. Unclear or no camera: the all-colour policy."""
-    decision = colour_switch.collect(lambda: monitor.frame_bgr(CAMERAS[0], with_time=True) if monitor else None)
-    decision.update(red={"run": inference.red_run, "ckpt": inference.red_ckpt}, other={"run": inference.run, "ckpt": inference.ckpt},
-                    decided_at=time.strftime("%Y-%m-%d %H:%M:%S"))
+    (0.5 s, up to 1 s if unclear) and say which policy to start. A colour with its own specialist: that one. A colour
+    without one, unclear, or no camera: the all-colour policy."""
+    decision = colour_switch.collect(lambda: monitor.frame_bgr(CAMERAS[0], with_time=True) if monitor else None,
+                                     specialists=tuple(inference.spec))
+    decision.update(**{c: {"run": r, "ckpt": k} for c, (r, k) in inference.spec.items()},
+                    other={"run": inference.run, "ckpt": inference.ckpt}, decided_at=time.strftime("%Y-%m-%d %H:%M:%S"))
     return decision
 
 
@@ -2339,11 +2347,11 @@ def policy_command(action, override=False, demo_run=False):
     if demo_run and (inference.preview or not demo.on):
         raise ControlError("Demo day runs need demo mode on and a live launch.")
     run, ckpt, decision = inference.run, inference.ckpt, None
-    if inference.red_run:   # colour switch: look at the cube now, then start the policy for its colour
+    if inference.spec:   # colour switch: look at the cube now, then start the policy for its colour
         decision = _switch_decide()
         inference.switch, inference.switch_fresh = decision, True
-        if decision["policy"] == colour_switch.RED:
-            run, ckpt = inference.red_run, inference.red_ckpt
+        if decision["policy"] in inference.spec:
+            run, ckpt = inference.spec[decision["policy"]]
     try:
         result = policies.check(run, ckpt, _live_state())
     except PolicyError as exc:
@@ -2367,9 +2375,9 @@ def policy_command(action, override=False, demo_run=False):
             note = (note + " " if note else "") + f"This run is not being evaluated: {exc}"
     if decision:
         what = f"{decision['colour']} cube" if decision["colour"] else f"cube colour unclear ({decision['problem']})"
-        note = (note + " " if note else "") + f"Colour switch: {what}, so the {'red' if decision['policy'] == colour_switch.RED else 'all-colour'} policy runs ({run})."
+        note = (note + " " if note else "") + f"Colour switch: {what}, so the {decision['policy'] if decision['policy'] in inference.spec else 'all-colour'} policy runs ({run})."
     try:
-        monitor.policy_command("start red" if decision and decision["policy"] == colour_switch.RED else "start")
+        monitor.policy_command(f"start {decision['policy']}" if decision and decision["policy"] in inference.spec else "start")
     except Exception:
         evals.cancel()
         raise
@@ -2451,11 +2459,11 @@ _demo_checks = {"key": None, "at": 0.0, "failed": []}
 
 def _demo_failed_checks(p):
     """Failed policy checks of a preset (both policies of the colour switch), at most every 10 s."""
-    key = (p["run"], p["ckpt"], p["red_run"], p["red_ckpt"])
+    key = (p["run"], p["ckpt"]) + tuple(p.get(f"{c}_{x}", "") for c in colour_switch.COLOURS for x in ("run", "ckpt"))
     if _demo_checks["key"] == key and time.time() - _demo_checks["at"] < 10.0:
         return _demo_checks["failed"]
     failed = []
-    for run, ckpt, label in ((p["run"], p["ckpt"], ""), (p["red_run"], p["red_ckpt"], "red policy: ")):
+    for run, ckpt, label in ((p["run"], p["ckpt"], ""), *((p.get(f"{c}_run"), p.get(f"{c}_ckpt"), f"{c} policy: ") for c in colour_switch.COLOURS)):
         if not run or not ckpt:
             continue
         try:
@@ -2489,20 +2497,20 @@ def demo_preflight():
     else:
         fc = monitor.franka_config() if monitor else {"state": "unknown", "text": "ROS is not available."}
         add("End-effector settings", {"ok": "ok", "unknown": "warn"}.get(fc.get("state"), "bad"), fc.get("text", ""))
-    want = (p["run"], p["ckpt"], p["red_run"] or None, p["red_ckpt"] or None)
+    want = (p["run"], p["ckpt"], {c: (p[f"{c}_run"], p[f"{c}_ckpt"]) for c in colour_switch.COLOURS if p.get(f"{c}_run")})
     if not p["run"] or not p["ckpt"]:
         add("Policy", "bad", f"Choose the policy for subtask {demo.subtask}.")
     elif not inference.running:
         add("Policy launch", "bad", "Not running. Press Start launch.")
     elif inference.preview:
         add("Policy launch", "bad", "A preview is running: nothing reaches the arm. Stop it and press Start launch.")
-    elif (inference.run, inference.ckpt, inference.red_run, inference.red_ckpt) != want:
-        add("Policy launch", "warn", f"The launch runs {inference.run}" + (f" + red {inference.red_run}" if inference.red_run else "")
+    elif (inference.run, inference.ckpt, inference.spec) != want:
+        add("Policy launch", "warn", f"The launch runs {inference.run}" + "".join(f" + {c} {r}" for c, (r, _) in inference.spec.items())
             + f", not the policy chosen for subtask {demo.subtask}. Stop the launch and start it again.")
     elif not inference.node_ready():
         add("Policy launch", "warn", "Loading the policy.")
     else:
-        add("Policy launch", "ok", "Live, policy loaded" + (" (both policies of the colour switch)." if inference.red_run else "."))
+        add("Policy launch", "ok", "Live, policy loaded" + (f" (all {len(inference.spec) + 1} policies of the colour switch: all-colour + {', '.join(inference.spec)})." if inference.spec else "."))
     hand = [x for x in (inference.problems or []) if "hand" in x.lower()]
     if inference.running and hand:
         add("ORCA hand", "bad", hand[-1][-200:] + " Plug in or power the hand, then start the launch again.")
@@ -2677,20 +2685,26 @@ async def inference_start(request: Request):
         raise HTTPException(400, str(exc))
     if config is None:
         raise HTTPException(400, result["items"][0]["text"])
-    red, red_failed = None, []
-    if red_run or red_ckpt:
+    # colour switch, optional: a specialist policy per cube colour (red since 2026-12-04; blue, yellow since 2026-12-07)
+    spec, spec_paths, red_failed = {}, {}, []
+    for colour in colour_switch.COLOURS:
+        c_run, c_ckpt = (red_run, red_ckpt) if colour == "red" else (str(body.get(f"{colour}_run") or ""), str(body.get(f"{colour}_ckpt") or ""))
+        if not (c_run or c_ckpt):
+            continue
+        Name = colour.capitalize()
         try:
-            _, red_path, red_config = policies.resolve(red_run, red_ckpt)
-            red_result = await asyncio.to_thread(policies.check, red_run, red_ckpt, _live_state())
+            _, c_path, c_config = policies.resolve(c_run, c_ckpt)
+            c_result = await asyncio.to_thread(policies.check, c_run, c_ckpt, _live_state())
         except PolicyError as exc:
-            raise HTTPException(400, f"Red policy of the colour switch: {exc}")
-        if red_config is None:
-            raise HTTPException(400, "Red policy of the colour switch: " + red_result["items"][0]["text"])
-        if (red_run, red_ckpt) == (run, ckpt):
-            raise HTTPException(400, "The red policy is the same as the all-colour policy. Switch the colour switch off instead.")
-        if policy_uses_target(run) or policy_uses_target(red_run):
+            raise HTTPException(400, f"{Name} policy of the colour switch: {exc}")
+        if c_config is None:
+            raise HTTPException(400, f"{Name} policy of the colour switch: " + c_result["items"][0]["text"])
+        if (c_run, c_ckpt) == (run, ckpt):
+            raise HTTPException(400, f"The {colour} policy is the same as the all-colour policy. Leave the {colour} policy empty instead.")
+        if policy_uses_target(run) or policy_uses_target(c_run):
             raise HTTPException(400, "The colour switch cannot be used with a policy trained with the target-colour command.")
-        red, red_failed = (red_run, red_ckpt), [f"red policy: {t}" for t in _failed(red_result)]
+        spec[colour], spec_paths[colour] = (c_run, c_ckpt), c_path
+        red_failed += [f"{colour} policy: {t}" for t in _failed(c_result)]
     _launch_guard()
     failed = _failed(result) + red_failed
     if failed and not preview and not body.get("override"):
@@ -2706,14 +2720,14 @@ async def inference_start(request: Request):
         args += [f"recovery_dataset:={session}", f"storage_base_path:={RAW}", "log_images:=false"]
         if archive_settings()["live_archive"]:
             args.append("live_archive:=true")   # take-over demos go straight into the video archive
-    if red:
-        args.append(f"red_policy_ckpt_path:={red_path}")
+    for colour, c_path in spec_paths.items():
+        args.append(f"{colour}_policy_ckpt_path:={c_path}")
     arm_init, pose = not preview, None
     if arm_init:   # lets the node's init_arm command bring the arm to the center pose, the one Move to center uses in the Operate card
         pose = operate.center_pose()
         args += ["allow_arm_init:=true", "arm_init_pose:=[" + ",".join(f"{v:.6f}" for v in pose) + "]"]
     test_cmd = os.environ.get("APE_INFERENCE_TEST_CMD")   # tests only: a stand-in for the launch
-    inference.begin(json.loads(test_cmd) + args[3:] if test_cmd else ros2_cmd(*args), run, ckpt, preview, arm_init, pose, red=red)
+    inference.begin(json.loads(test_cmd) + args[3:] if test_cmd else ros2_cmd(*args), run, ckpt, preview, arm_init, pose, spec=spec)
     operate.reset(dataset=session or None)
     if session:
         recovery.launch_started(session, preview)
@@ -2770,11 +2784,11 @@ def _eval_meta(failed=(), run=None, ckpt=None, switch=None):
         run, ckpt = inference.active_policy()
     info = next((r for r in policies.list_runs() if r["name"] == run), {})
     extra = {}
-    if inference.red_run:
+    if inference.spec:
         extra["colour_switch"] = switch or {
-            "colour": None, "policy": colour_switch.RED if inference.active == "red" else colour_switch.OTHER,
+            "colour": None, "policy": inference.active if inference.active in inference.spec else colour_switch.OTHER,
             "problem": "started outside this page: APE did not look at the cube",
-            "red": {"run": inference.red_run, "ckpt": inference.red_ckpt}, "other": {"run": inference.run, "ckpt": inference.ckpt}}
+            **{c: {"run": r, "ckpt": k} for c, (r, k) in inference.spec.items()}, "other": {"run": inference.run, "ckpt": inference.ckpt}}
     return {
         **extra,
         "run": run, "ckpt": ckpt, "algo": info.get("algo", ""), "dataset": info.get("dataset", ""),

@@ -106,6 +106,24 @@ def test_only_red_starts_the_red_policy():
     assert C.choose("blue") == C.choose("yellow") == C.choose(None) == C.OTHER
 
 
+def test_each_colour_starts_its_own_specialist_when_there_is_one():
+    assert C.choose("blue", ("red", "blue")) == "blue" and C.choose("red", ("red", "blue")) == "red"
+    assert C.choose("yellow", ("red", "blue")) == C.OTHER            # no yellow specialist: the all-colour policy
+    assert C.choose("red", ("blue",)) == C.OTHER                     # red has none here
+    assert C.choose(None, ("red", "blue", "yellow")) == C.OTHER      # unclear: always the all-colour policy
+    assert C.choose("red", ()) == C.OTHER
+    cam = Camera(lambda k: arena("blue"))
+    d = C.collect(cam.latest, sleep=cam.sleep, clock=cam.clock, specialists=("red", "blue"))
+    assert (d["colour"], d["policy"]) == ("blue", "blue")
+    cam = Camera(lambda k: arena("yellow"))
+    d = C.collect(cam.latest, sleep=cam.sleep, clock=cam.clock, specialists=("red", "blue"))
+    assert (d["colour"], d["policy"]) == ("yellow", C.OTHER)
+    w = C.Watch()
+    for k in range(5):
+        w.observe(arena("yellow"), t=float(k) * 0.3)
+    assert w.info(now=1.5)["policy"] == C.OTHER and w.info(now=1.5, specialists=("yellow",))["policy"] == "yellow"
+
+
 def test_split_votes_are_unclear():
     red, blue = C.frame_cubes(arena("red")), C.frame_cubes(arena("blue"))
     assert C.decide([red] * 3 + [blue] * 2)[0] is None   # red in 3 of 5 frames with a cube: below 70 %
@@ -169,7 +187,8 @@ def test_watch_shows_what_would_start():
 def S():
     pytest.importorskip("fastapi")
     ws = Path(tempfile.mkdtemp(prefix="ape_switch_ws_"))
-    for run in ("20261204-100000_red_act", "20261204-110000_all3_act", "20261204-120000_cmd_act"):
+    for run in ("20261204-100000_red_act", "20261204-110000_all3_act", "20261204-120000_cmd_act",
+                "20261207-030000_blue_act", "20261207-030100_yellow_act"):
         (ws / "policies" / run / "checkpoints").mkdir(parents=True)
         (ws / "policies" / run / "checkpoints" / "best_model.pth").write_bytes(b"not a real checkpoint")
         cfg = "dataset_name: x\nalgo_cfg:\n  _target_: srl_il.algo.act.ACTPolicyTrainer\n" + ("task_command:\n  enabled: true\n" if "cmd" in run else "")
@@ -295,6 +314,107 @@ def test_server_flow(S):
             assert wait(lambda: c.get("/api/status").json()["eval"]["state"] == "idle", 30)
             t = c.get("/api/eval").json()["trials"][0]
             assert "colour_switch" not in t and t["run"] == all3[0]
+        finally:
+            feeding["on"] = False
+            post("/api/inference/stop")
+            wait(lambda: not inf()["running"], 25)
+
+
+def test_server_flow_blue_and_yellow_specialists(S):
+    """Since 2026-12-07: a specialist per colour. Red + blue loaded: red -> red, blue -> blue, yellow and unclear -> the
+    all-colour policy. Then all three: yellow -> yellow, unclear still the all-colour policy."""
+    from fastapi.testclient import TestClient
+
+    picture = {"img": arena("blue")}
+    feeding = {"on": True}
+
+    def feed():
+        while feeding["on"]:
+            m = S.monitor
+            if m is not None:
+                m.robot, m.robot_stamp, m.checks = {"mode": "ready", "mode_id": 2, "success_rate": 1.0, "current_errors": [], "last_motion_errors": []}, time.time(), {"controller_listening": 1}
+                if picture["img"] is not None:
+                    img = picture["img"]
+                    m.frames["oakd_front_view"] = (time.time(), types.SimpleNamespace(height=img.shape[0], width=img.shape[1], step=img.shape[1] * 3, encoding="bgr8", data=img.tobytes()))
+            time.sleep(0.1)
+
+    ck = "checkpoints/best_model.pth"
+    pol = {"red": "20261204-100000_red_act", "blue": "20261207-030000_blue_act", "yellow": "20261207-030100_yellow_act", "other": "20261204-110000_all3_act"}
+    with TestClient(S.app) as c:
+        S.monitor.policy_command = lambda text: S.inference.write(text.encode() + b"\n")
+        S.inference.node_ready = lambda: True
+        threading.Thread(target=feed, daemon=True).start()
+        post = lambda path, body=None: c.post(path, json=body or {})
+        inf = lambda: c.get("/api/status").json()["procs"]["inference"]
+
+        def wait(cond, seconds=15):
+            end = time.time() + seconds
+            while time.time() < end:
+                if cond():
+                    return True
+                time.sleep(0.1)
+            return False
+
+        def one_run(img, want_colour, want_policy):
+            picture["img"] = img
+            time.sleep(1.2)   # run ids are per second
+            r = post("/api/inference/cmd/start", {"override": True})
+            assert r.status_code == 200, r.text
+            note = r.json()["note"]
+            assert f"so the {'all-colour' if want_policy == 'other' else want_policy} policy runs ({pol[want_policy]})" in note, note
+            assert wait(lambda: c.get("/api/status").json()["eval"]["state"] == "running")
+            i = inf()
+            assert i["policy_on"] and i["active"] == ("main" if want_policy == "other" else want_policy) and i["switch"]["colour"] == want_colour
+            time.sleep(0.5)
+            post("/api/inference/cmd/stop")
+            assert wait(lambda: c.get("/api/status").json()["eval"]["state"] == "idle", 30)
+            t = c.get("/api/eval").json()["trials"][0]
+            assert (t["colour_switch"]["colour"], t["colour_switch"]["policy"]) == (want_colour, want_policy)
+            assert t["run"] == pol[want_policy] and t["folder"].startswith(pol[want_policy] + "/best_model/")
+            return t
+
+        def launch(colours):
+            body = {"run": pol["other"], "ckpt": ck, "preview": False, "override": True}
+            for col in colours:
+                body.update({f"{col}_run": pol[col], f"{col}_ckpt": ck})
+            r = post("/api/inference/start", body)
+            assert r.status_code == 200, r.text
+            i = r.json()
+            assert i["specialists"] == {col: {"run": pol[col], "ckpt": ck} for col in colours}
+            for col in ("red", "blue", "yellow"):
+                assert (f"{col}_policy_ckpt_path:={S.POLICIES / pol[col] / ck}" in i["command"]) == (col in colours)
+                assert i[f"{col}_run"] == (pol[col] if col in colours else None)
+            return i
+
+        try:
+            body = {"run": pol["other"], "ckpt": ck, "preview": False, "override": True}
+            r = post("/api/inference/start", {**body, "blue_run": pol["other"], "blue_ckpt": ck})
+            assert r.status_code == 400 and "blue policy is the same" in r.json()["detail"]
+            r = post("/api/inference/start", {**body, "yellow_run": pol["yellow"], "yellow_ckpt": "checkpoints/nope.pth"})
+            assert r.status_code == 400 and "Yellow policy" in r.json()["detail"]
+
+            launch(("red", "blue"))
+            assert wait(lambda: (inf()["switch_now"] or {}).get("policy") == "blue"), inf()["switch_now"]
+            t = one_run(arena("blue"), "blue", "blue")
+            assert t["colour_switch"]["blue"] == {"run": pol["blue"], "ckpt": ck} and "yellow" not in t["colour_switch"]
+            one_run(arena("red"), "red", "red")
+            one_run(arena("yellow"), "yellow", "other")    # no yellow specialist loaded
+            one_run(arena(), None, "other")                # unclear
+            post("/api/inference/stop")
+            assert wait(lambda: not inf()["running"], 25)
+
+            launch(("blue",))                              # a blue specialist alone: red goes to the all-colour policy
+            one_run(arena("red"), "red", "other")
+            one_run(arena("blue"), "blue", "blue")
+            post("/api/inference/stop")
+            assert wait(lambda: not inf()["running"], 25)
+
+            launch(("red", "blue", "yellow"))
+            one_run(arena("yellow"), "yellow", "yellow")
+            one_run(arena("blue"), "blue", "blue")
+            one_run(None, None, "other")                   # no camera image: the all-colour policy
+            rows = list(csv.DictReader(open(S.evals.folder / "trials.csv")))
+            assert [(r["switch_colour"], r["switch_policy"]) for r in rows[-3:]] == [("yellow", "yellow"), ("blue", "blue"), ("unclear", "other")]
         finally:
             feeding["on"] = False
             post("/api/inference/stop")
