@@ -21,6 +21,8 @@ from ament_index_python.packages import get_package_share_directory
 #
 # Colour switch: add red_policy_ckpt_path:=/path/to/red_policy.pth to load a second policy, run by the command
 # "start red" (APE sends it when the workspace camera shows a red cube; see ape_ui/colour_switch.py).
+# blue_policy_ckpt_path:= and yellow_policy_ckpt_path:= do the same for a blue and a yellow cube ("start blue",
+# "start yellow"); any of the three may be left out.
 
 def launch_setup(context, *args, **kwargs):
     # Get the launch arguments
@@ -44,6 +46,8 @@ def launch_setup(context, *args, **kwargs):
         parameters=[{
             "policy_ckpt_path": policy_ckpt_path,
             "red_policy_ckpt_path": ParameterValue(LaunchConfiguration("red_policy_ckpt_path"), value_type=str),
+            "blue_policy_ckpt_path": ParameterValue(LaunchConfiguration("blue_policy_ckpt_path"), value_type=str),
+            "yellow_policy_ckpt_path": ParameterValue(LaunchConfiguration("yellow_policy_ckpt_path"), value_type=str),
             "inference_cfg_file": inference_cfg_file,
             "logfile_root": "inference_logs",
             "preview": LaunchConfiguration("preview").perform(context) == "true",
@@ -108,6 +112,18 @@ def generate_launch_description():
         'red_policy_ckpt_path',
         default_value='',
         description='Colour switch: a second policy, run instead by the command "start red". Empty: none.'
+    )
+
+    blue_policy_ckpt_arg = DeclareLaunchArgument(
+        'blue_policy_ckpt_path',
+        default_value='',
+        description='Colour switch: a policy for a blue cube, run instead by the command "start blue". Empty: none.'
+    )
+
+    yellow_policy_ckpt_arg = DeclareLaunchArgument(
+        'yellow_policy_ckpt_path',
+        default_value='',
+        description='Colour switch: a policy for a yellow cube, run instead by the command "start yellow". Empty: none.'
     )
 
     inference_cfg_arg = DeclareLaunchArgument(
@@ -182,6 +198,8 @@ def generate_launch_description():
         log_images_arg,
         policy_ckpt_arg,
         red_policy_ckpt_arg,
+        blue_policy_ckpt_arg,
+        yellow_policy_ckpt_arg,
         inference_cfg_arg,
         oakd_config_arg,
         enable_hand_controller_arg,
