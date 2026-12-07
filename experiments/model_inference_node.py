@@ -17,7 +17,11 @@ Colour switch (since 2026-12-04): with red_policy_ckpt_path set, a second policy
 "start red" runs it, "start" runs the policy of policy_ckpt_path as always. The node does not decide which one: APE
 looks at the workspace camera at Start policy and sends "start red" for a red cube (ape_ui/colour_switch.py). Both
 policies must use the same inference config, and neither may take the target-colour command.
+Since 2026-12-07 the same for blue and yellow (blue_policy_ckpt_path, yellow_policy_ckpt_path, "start blue",
+"start yellow"): up to three specialists next to the policy of policy_ckpt_path. With three or more policies loaded,
+their frozen image backbones are shared (share_frozen_backbones), since four separate ones do not fit the GPU.
 """
+import gc
 import time
 import numpy as np
 import rclpy
@@ -74,6 +78,54 @@ class ClockOffset:
         if len(self._gaps) >= self.MIN_SAMPLES:
             self.measured = float(np.median(self._gaps))
             self.value = self.measured if abs(self.measured) <= self.MAX_S else 0.0
+
+
+SWITCH_COLOURS = ("red", "blue", "yellow")   # colour switch: one specialist policy may be loaded for each
+
+
+def _same_backbone(a, b):
+    """True when two image backbones give the same output for every input: same class, same settings, same weights."""
+    if type(a) is not type(b):
+        return False
+    for name in ("timm_path_or_url", "default_image_size", "image_resize_strategy", "return_cls", "override_act_layer"):
+        if getattr(a, name, None) != getattr(b, name, None):
+            return False
+    sa, sb = a.state_dict(), b.state_dict()
+    return sa.keys() == sb.keys() and all(
+        sa[k].shape == sb[k].shape and sa[k].dtype == sb[k].dtype and sa[k].device == sb[k].device and torch.equal(sa[k], sb[k])
+        for k in sa)
+
+
+def share_frozen_backbones(policy, kept):
+    """Colour switch with several policies: frozen image backbones that are the same become one object.
+
+    Every policy holds one DINOv2 ViT-L per camera (about 1.2 GB each on the GPU), never trained (finetune: none), so
+    they are equal in all policies: two policies take 5.0 of the GPU's 8.1 GB, four would not fit. For each frozen
+    encoder of `policy` (srl_il TrajTimm with finetune "none") whose backbone equals one in `kept` (_same_backbone:
+    compared weight by weight), the encoder is pointed at the kept one and its own is freed; a backbone seen for the
+    first time is added to `kept`. Each policy keeps its own crop, projector and everything after it; a backbone that
+    was trained (LoRA, fine-tuned) is never shared. Returns how many backbones were replaced."""
+    shared = 0
+    for module in policy._models.modules():
+        if type(module).__name__ != "TrajTimm" or getattr(module, "_finetune", None) != "none":
+            continue
+        backbone = module._vision_backbone
+        twin = next((k for k in kept if k is backbone or _same_backbone(k, backbone)), None)
+        if twin is None:
+            kept.append(backbone)
+        elif twin is not backbone:
+            module._vision_backbone = twin
+            shared += 1
+            # srl_il also keeps each backbone in a plain dict for the training optimizers (_extra_model_refs)
+            extra = getattr(policy, "_extra_model_refs", None) or {}
+            for name in [n for n, ref in extra.items() if ref is backbone]:
+                extra[name] = twin
+    module = backbone = twin = None   # no local name may keep a replaced backbone alive
+    if shared:
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    return shared
 
 
 def training_config(ckpt_path):
@@ -138,6 +190,8 @@ class PolicyPlayerAgent(Node):
         # --- Declare and get parameters ---
         self.declare_parameter("policy_ckpt_path", "")   # assume the policy ckpt is saved with its config
         self.declare_parameter("red_policy_ckpt_path", "")   # optional: a second policy, run by "start red" (colour switch)
+        self.declare_parameter("blue_policy_ckpt_path", "")     # optional, the same for a blue cube: "start blue"
+        self.declare_parameter("yellow_policy_ckpt_path", "")   # optional, the same for a yellow cube: "start yellow"
         self.declare_parameter("hand_qpos_dim", 17)
         self.declare_parameter("preview", False)
         self.declare_parameter("allow_arm_init", False)
@@ -161,6 +215,9 @@ class PolicyPlayerAgent(Node):
         self.declare_parameter("inference_cfg_file", "")
         self.policy_ckpt_path = self.get_parameter("policy_ckpt_path").value
         self.red_policy_ckpt_path = self.get_parameter("red_policy_ckpt_path").value
+        # colour switch: colour -> checkpoint of that colour's specialist policy (only the colours that have one)
+        self.switch_ckpt_paths = {c: self.get_parameter(f"{c}_policy_ckpt_path").value for c in SWITCH_COLOURS}
+        self.switch_ckpt_paths = {c: p for c, p in self.switch_ckpt_paths.items() if p}
         self.hand_qpos_dim = self.get_parameter("hand_qpos_dim").value
         self.logfile_root = self.get_parameter("logfile_root").value
         self.log_images = bool(self.get_parameter("log_images").value)
@@ -232,13 +289,23 @@ class PolicyPlayerAgent(Node):
         # --- Load policy (and the red policy of the colour switch) ---
         print(f"About to load policy")
         # name -> (checkpoint path, policy); "" is the policy of policy_ckpt_path, run by a plain "start"
-        self.policies = {"": (self.policy_ckpt_path, get_policy_from_ckpt(self.policy_ckpt_path))}
-        if self.red_policy_ckpt_path:
-            for path in (self.policy_ckpt_path, self.red_policy_ckpt_path):
+        if self.switch_ckpt_paths:
+            for path in (self.policy_ckpt_path, *self.switch_ckpt_paths.values()):
                 if (training_config(path).get("task_command") or {}).get("enabled"):
                     raise RuntimeError(f"The colour switch cannot use {path}: it was trained with the target-colour command.")
-            print(f"About to load the red policy of the colour switch")
-            self.policies["red"] = (self.red_policy_ckpt_path, get_policy_from_ckpt(self.red_policy_ckpt_path))
+        # Three or more policies: share the frozen image backbones, policy by policy, so the GPU never holds more than
+        # the shared one plus the policy being loaded. One or two policies load exactly as before 2026-12-07.
+        share, backbones = len(self.switch_ckpt_paths) >= 2, []
+        self.policies = {"": (self.policy_ckpt_path, get_policy_from_ckpt(self.policy_ckpt_path))}
+        if share:
+            print(f"Shared {share_frozen_backbones(self.policies[''][1], backbones)} image backbone(s) of the main policy")
+        for colour, path in self.switch_ckpt_paths.items():
+            print(f"About to load the {colour} policy of the colour switch")
+            self.policies[colour] = (path, get_policy_from_ckpt(path))
+            if share:
+                print(f"Shared {share_frozen_backbones(self.policies[colour][1], backbones)} image backbone(s) of the {colour} policy")
+        if share and torch.cuda.is_available():
+            print(f"GPU memory held by the {len(self.policies)} policies: {torch.cuda.memory_allocated() / 2**30:.2f} GB")
         for _, policy in self.policies.values():
             policy.reset_policy()
         self.active = ""   # which of self.policies runs (or ran last)
@@ -293,7 +360,8 @@ class PolicyPlayerAgent(Node):
             return
         if command == "start":
             if which not in self.policies:
-                self.get_logger().warn(f"Not started: no {which!r} policy is loaded (launch with red_policy_ckpt_path).")
+                self.get_logger().warn(f"Not started: no {which!r} policy is loaded (launch with {which}_policy_ckpt_path)."
+                                       if which in SWITCH_COLOURS else f"Not started: unknown policy {which!r}.")
                 return
             if self.arm_init_deadline is not None or self.arm_init_failed:
                 self.get_logger().warn("Arm initialization is pending or failed. Finish it, retry init_arm, or reset.")
