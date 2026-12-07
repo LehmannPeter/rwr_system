@@ -268,6 +268,21 @@ echo '{"robot_ip": "<address from the course wiki>"}' > ~/Projects/rwr_system/ap
      red"`) is recorded too, but without a camera decision. Not with policies that take the target-colour command.
      Detector tested on 253 robot trials and 600 demos: no wrong colour; the normal trials 136 right, 1 unclear (red
      cube, so the all-colour policy). It assumes the arena at its marked position. Test: `tests/test_colour_switch.py`.
+   - **Failed-grasp check** (since 2026-12-07, off by default): *Back to the center pose after N failed grasps in a
+     row* (off, 2-6), read when the launch starts live (`grasp_fail_reset:=N`). The inference node then counts failed
+     grasps while a policy runs: a hand closing in which the thumb motor never drew the current of a held cube, or lost
+     it well before the opening (`src/common/grasp_watch.py`). After N in a row it pauses the policy, opens the hand,
+     moves the arm to the center pose (each command at most 5 cm and 0.15 rad ahead of the measured pose; at most 6 s),
+     drops the policy's plans and lets the policy continue. The policy stays started: the evaluated run, the Demo day
+     run and its clock go on, and *Stop policy* ends the move too. The card says when the arm is being sent back and how
+     often in this run; a red note appears when the node did not confirm the check (ROS code without it, or no center
+     pose in the launch). The run's `trial.json` gets `grasp_fail_reset: {fails, node}`, the inference log the
+     attribute `grasp_return_steps`. Not in preview, not in teleop recovery mode. It does not see a pass over the cube
+     without closing the hand, and without motor currents it never acts. On the 395 saved robot runs (up to 2026-12-07) the rule
+     would have acted in 74 runs with N = 3 and in 45 with N = 4, but within the first 30 s of a run only in 25 and 9
+     (a third failed grasp that early is rare). After three failed grasps in a row the next one held the cube in 36 %
+     of cases (75 % overall).
+     **Not yet tried on the robot.** Tests: `tests/offline/test_grasp_watch.py`, `ape_ui/tests/test_demo_day.py`.
    - APE stops a live policy by itself when the robot leaves Ready (reflex, stop button,
      controller gone), so no targets pile up for the next controller start. Stop policy
      makes the arm hold its last target; it is not a safety stop.
@@ -429,6 +444,11 @@ APE's test servers use; while the demo APE runs, start test servers on another p
   The impedance path is used only while demo mode is on.
 - **Start launch** starts the policy launch LIVE with the subtask's policy (the colour-switch pair for 2.2). Failed
   checks do not block it.
+- **Failed-grasp check** (since 2026-12-07): *Back to the center pose after N failed grasps in a row* under the run
+  buttons (off by default, saved with the card's settings, passed on at *Start launch*); see the policy card's
+  *Failed-grasp check* above. The arm goes back to the **center pose** also when the subtask's start pose is the red
+  drop pose. The Checks table shows whether the running launch has it and whether the node confirmed it. The node
+  code is the main checkout's, so that checkout needs the check too.
 - **Checks** (table on the right): controller, end-effector settings, launch and hand, the policy checks of card 4,
   the station check, the target command (2.3), start pose, live count, disk space. **They never block a run**
   (person's decision 2026-12-06): the team decides on the day what to fix.

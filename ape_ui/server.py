@@ -454,6 +454,7 @@ class InferenceProc(PtyProcess):
         self.preview, self.run, self.ckpt, self.arm_init = True, None, None, False
         self.red_run, self.red_ckpt = None, None   # colour switch: the policy run for a red cube (run, ckpt above: all others)
         self.init_pose = None      # where this launch's init_arm goes: the center pose as [x, y, z, qx, qy, qz, qw]
+        self.grasp_reset = 0       # failed-grasp check asked for at the launch: failed grasps in a row before the arm goes back (0 = off)
         self._clear()
 
     def _clear(self):
@@ -472,14 +473,19 @@ class InferenceProc(PtyProcess):
         self.active = None         # colour switch: "red" or "main", which policy the node started last (from its log)
         self.switch = None         # colour switch: the last decision at Start policy (colour_switch.collect)
         self.switch_fresh = False  # the decision was made for the start the node reports next (else it was started elsewhere)
+        self.grasp_state = ""      # failed-grasp check as the node reports it: "", "on" or "off (<why>)"
+        self.grasp_returns = []    # this policy start: seconds after the start at which the arm was sent back to the start pose
+        self.grasp_returning = False
 
-    def begin(self, argv, run, ckpt, preview, arm_init, init_pose=None, red=None):
+    def begin(self, argv, run, ckpt, preview, arm_init, init_pose=None, red=None, grasp_reset=0):
         if self.running:
             raise RuntimeError("The policy launch is already running")
         self._clear()
         self.run, self.ckpt, self.preview, self.arm_init = run, ckpt, bool(preview), bool(arm_init)
         self.red_run, self.red_ckpt = red if red else (None, None)
         self.init_pose = list(init_pose) if arm_init and init_pose else None
+        self.grasp_reset = int(grasp_reset or 0)
+        self.argv = list(argv)   # what was started (read by the tests)
         self.start(argv, cwd=WORKSPACE, env=ROS_ENV)
 
     def on_output(self, data):
@@ -490,12 +496,22 @@ class InferenceProc(PtyProcess):
                 self.log_file = line.split("Started new log file:", 1)[1].strip()
             if "Policy started." in line:
                 self.policy_on, self.policy_since, self.pauses, self.last_pause, self.slow, self.note = True, time.time(), 0, None, 0, ""
+                self.grasp_returns, self.grasp_returning = [], False
                 self.active = "red" if "Running the red policy" in line else "main"
                 if not self.switch_fresh:   # started from a terminal: the camera was not asked for this run
                     self.switch = None
                 self.switch_fresh = False
             elif "Policy stopped." in line:
-                self.policy_on = False
+                self.policy_on = self.grasp_returning = False
+            elif "Grasp check: on." in line:
+                self.grasp_state = "on"
+            elif "Grasp check: off (" in line:
+                self.grasp_state = "off (" + line.split("Grasp check: off (", 1)[1].strip().rstrip(".")
+            elif "Grasp check:" in line and "Moving back to the start pose" in line:
+                self.grasp_returning = True
+                self.grasp_returns.append(round(time.time() - self.policy_since, 1) if self.policy_since else None)
+            elif "Grasp check:" in line and "The policy continues" in line:
+                self.grasp_returning = False
             elif "Arm initialization started" in line:
                 self.init, self._init_asked = "moving", None
             elif "Arm reached init pose" in line:
@@ -515,7 +531,7 @@ class InferenceProc(PtyProcess):
                     self.problems = (self.problems + [text])[:6]
 
     def on_exit(self):
-        self.policy_on = False
+        self.policy_on = self.grasp_returning = False
         if self.init == "moving":
             self.init = ""
 
@@ -547,6 +563,8 @@ class InferenceProc(PtyProcess):
             init_target="center" if self.arm_init and self.init_pose else None, policy_on=self.policy_on and self.running,
             policy_for=(time.time() - self.policy_since) if self.policy_on and self.policy_since else None,
             init=self.init, problems=self.problems, pauses=self.pauses, slow=self.slow, note=self.note,
+            grasp_reset=self.grasp_reset, grasp_state=self.grasp_state, grasp_returns=list(self.grasp_returns),
+            grasp_returning=self.grasp_returning and self.policy_on and self.running,
             last_pause={"age": time.time() - self.last_pause[0], "text": self.last_pause[1]} if self.last_pause else None,
             node_ready=self.node_ready(),
             producing=bool(monitor and monitor.policy_running),
@@ -2466,6 +2484,10 @@ def _demo_failed_checks(p):
     return failed
 
 
+def _grasp_text(n):
+    return f"the failed-grasp check at {n}" if n else "the failed-grasp check off"
+
+
 DEMO_START_POSES = {"center": CENTER_POS, "drop_red": DROP_POS["red"]}
 
 
@@ -2503,6 +2525,18 @@ def demo_preflight():
         add("Policy launch", "warn", "Loading the policy.")
     else:
         add("Policy launch", "ok", "Live, policy loaded" + (" (both policies of the colour switch)." if inference.red_run else "."))
+    want_gr = demo.grasp_reset
+    if inference.running and not inference.preview and (want_gr or inference.grasp_reset):
+        if inference.grasp_reset != want_gr:
+            add("Failed-grasp check", "warn", f"The launch was started with {_grasp_text(inference.grasp_reset)}, the card says {_grasp_text(want_gr)}. Stop the launch and start it again.")
+        elif inference.grasp_state == "on":
+            add("Failed-grasp check", "ok", f"On: after {want_gr} failed grasps in a row the arm goes back to the center pose and the policy continues.")
+        elif inference.grasp_state:
+            add("Failed-grasp check", "bad", f"The inference node switched it off: {inference.grasp_state[5:-1] if inference.grasp_state.startswith('off (') else inference.grasp_state}.")
+        elif inference.node_ready():
+            add("Failed-grasp check", "bad", "Asked for, but the inference node did not confirm it: the ROS code of the main checkout does not have it yet.")
+        else:
+            add("Failed-grasp check", "warn", "Loading the policy.")
     hand = [x for x in (inference.problems or []) if "hand" in x.lower()]
     if inference.running and hand:
         add("ORCA hand", "bad", hand[-1][-200:] + " Plug in or power the hand, then start the launch again.")
@@ -2578,7 +2612,7 @@ def demo_watch():
 
 @app.post("/api/demo/settings")
 async def demo_settings(request: Request):
-    """on, subtask, controller, margin_s, max_run_s, preset {subtask, run, ckpt, red_run, red_ckpt, start_pose}."""
+    """on, subtask, controller, margin_s, max_run_s, grasp_reset, preset {subtask, run, ckpt, red_run, red_ckpt, start_pose}."""
     try:
         body = await request.json()
     except Exception:
@@ -2664,6 +2698,9 @@ def policy_check(run: str, ckpt: str):
         raise HTTPException(404, str(exc))
 
 
+GRASP_RESET_MIN, GRASP_RESET_MAX = 2, 6
+
+
 @app.post("/api/inference/start")
 async def inference_start(request: Request):
     """Start the inference launch: cameras, ORCA hand and the policy. Nothing moves the arm until the policy is started."""
@@ -2696,6 +2733,16 @@ async def inference_start(request: Request):
     if failed and not preview and not body.get("override"):
         raise HTTPException(409, "Not started live, because a check failed: " + "; ".join(failed) + ". Fix it, or confirm in the page that you want to run anyway.")
     session = str((body.get("recovery") or {}).get("session") or "").strip() if isinstance(body.get("recovery"), dict) else ""
+    try:   # failed-grasp check (src/common/grasp_watch.py): failed grasps in a row before the arm goes back to the center pose; 0 = off
+        grasp_reset = int(body.get("grasp_reset") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Failed-grasp check: a whole number of failed grasps, or 0 for off.")
+    if grasp_reset and not GRASP_RESET_MIN <= grasp_reset <= GRASP_RESET_MAX:
+        raise HTTPException(400, f"Failed-grasp check: between {GRASP_RESET_MIN} and {GRASP_RESET_MAX} failed grasps in a row, or 0 for off.")
+    if grasp_reset and session:
+        raise HTTPException(400, "The failed-grasp check cannot be used in teleop recovery mode: the operator takes over there.")
+    if preview:
+        grasp_reset = 0   # a preview sends nothing to the arm
     if session:
         if not DATASET_NAME.match(session):
             raise HTTPException(400, "Session name: letters, digits, _ and - only, starting with a letter or digit, e.g. s22_2026-12-01_opA.")
@@ -2712,8 +2759,10 @@ async def inference_start(request: Request):
     if arm_init:   # lets the node's init_arm command bring the arm to the center pose, the one Move to center uses in the Operate card
         pose = operate.center_pose()
         args += ["allow_arm_init:=true", "arm_init_pose:=[" + ",".join(f"{v:.6f}" for v in pose) + "]"]
+    if grasp_reset:
+        args.append(f"grasp_fail_reset:={grasp_reset}")
     test_cmd = os.environ.get("APE_INFERENCE_TEST_CMD")   # tests only: a stand-in for the launch
-    inference.begin(json.loads(test_cmd) + args[3:] if test_cmd else ros2_cmd(*args), run, ckpt, preview, arm_init, pose, red=red)
+    inference.begin(json.loads(test_cmd) + args[3:] if test_cmd else ros2_cmd(*args), run, ckpt, preview, arm_init, pose, red=red, grasp_reset=grasp_reset)
     operate.reset(dataset=session or None)
     if session:
         recovery.launch_started(session, preview)
@@ -2780,6 +2829,9 @@ def _eval_meta(failed=(), run=None, ckpt=None, switch=None):
         "run": run, "ckpt": ckpt, "algo": info.get("algo", ""), "dataset": info.get("dataset", ""),
         "note": "", "failed_checks": list(failed), "rwr_system_commit": _git_commit(),
         "target_at_start": target.message(),
+        # since 2026-12-07: failed-grasp check of this launch (failed grasps in a row before the arm goes back; 0 = off).
+        # When it acted is in the run's inference log (attribute grasp_return_steps) and in its ROS log.
+        "grasp_fail_reset": {"fails": inference.grasp_reset, "node": inference.grasp_state},
         "recovery_mode": recovery.trial_meta(),   # started in teleop recovery mode: leave it out of policy comparisons
         "station": {"end_effector_parameters": getattr(monitor, "ee_params", None), "calibration": station.calibration(),
                     "center_yaw_deg": operate.center_yaw(), "hand_temp_start": monitor.tele.get("hand_temp") if monitor else None,
