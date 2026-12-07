@@ -345,3 +345,31 @@ Report back in `ROBOT_PC_STATE.md`:
 - step 4: a (load time, GPU memory, errors), b (for each placement what the note said; daylight or night), c (both starts);
 - step 5: for each colour: seen, policy, start delay, cubes placed; the printed lines;
 - which branch APE runs on at the end, the pair used, and anything blocked, and why.
+
+## 2026-12-07-01: rwr_il branch `task-command-focus-robot` for the new bonus policy (Run 51)
+Why: the new bonus policy (Run 51, `20261207-004419_cmd_s19-s20_s30-s31_raw_v1_act`, training on the Training machine until about 10:00) was trained with new code (`task_command.focus`: the command is also added to every image token, plus a next-grasp-position loss). The rwr_il checkout here (`manifest-columns`) cannot load it: it fails with `ACT._init_algo() got an unexpected keyword argument 'cmd_film'`. Branch `task-command-focus-robot` = `manifest-columns` (with the quaternion sign fix `ea0483b` and the live-archive scan) plus that code plus `scripts/check_policy_load.py`. Every older policy runs on it unchanged: on the Training machine Ohm and Watt gave exactly the same actions as on `manifest-columns` (difference 0.0), and Run 51 loads only on the new branch. So this is one switch, after which every policy runs from the same checkout; no switching back and forth per policy. rwr_system is not touched (the inference node already sends the command to policies with `task_command.enabled`, as for Watt).
+
+Rules for this instruction: nothing here moves the robot or deletes data. Steps 1-4 need no launch running in either APE (8765 or 8766), because a running launch keeps the code it started with and step 4 uses the GPU. APE itself needs no restart (each policy launch imports rwr_il afresh).
+
+Steps:
+1. `cd ~/Projects/rwr_il && git status --short` must print nothing (if not, report the lines and stop). Note `git branch --show-current` and `git log -1 --oneline` (expected: `manifest-columns`, `ea0483b`).
+2. `git fetch origin && git merge-base --is-ancestor HEAD origin/task-command-focus-robot && echo contained` must print `contained` (if not, report `git log --oneline origin/task-command-focus-robot..HEAD` and stop). Then `git switch -c task-command-focus-robot --track origin/task-command-focus-robot` (with `--track origin/...`, because `upstream` exists too) and `git log --oneline -3`: `87b1af3` and `e9c2293` on top.
+3. In the ROS environment: `cd ~/rwr_humble_ws && pixi run python -c "import inspect, srl_il, srl_il.common.command_focus, srl_il.algo.act as a; print(list(srl_il.__path__), 'cmd_film' in inspect.signature(a.ACT._init_algo).parameters)"` must print a path under `~/Projects/rwr_il/srl_il` and `True`.
+4. Load check (no launch running; uses about 2 GB of GPU per policy, one at a time): `cd ~/rwr_humble_ws && pixi run python ~/Projects/rwr_il/scripts/check_policy_load.py 20261202-104521 20261205-085156`. Expected (Ohm, then Watt with the three commands; on this grey test image Watt's three lines are nearly equal, that is normal):
+   ```
+   20261202-104521 command - xyz [0.598, -0.064, 0.274]
+   20261205-085156 command red xyz [0.54, 0.037, 0.265]
+   20261205-085156 command blue xyz [0.54, 0.038, 0.265]
+   20261205-085156 command yellow xyz [0.54, 0.036, 0.265]
+   ```
+   Up to 0.002 off in a value is fine (other GPU). A policy that is not on this PC prints "not found on this machine"; then give another run id that is here (any policy; note its lines). A `LOAD FAILED` or a value more than 0.002 off: go back (step 6) and report.
+5. Run 51 itself only when the person asks to pull it (the Training machine says when training has finished and which checkpoint; usually `best_model` + the final one). Pull it like Watt into `~/rwr_humble_ws/policies/`, then `pixi run python ~/Projects/rwr_il/scripts/check_policy_load.py 20261207-004419`: it must load and print three lines (red, blue, yellow) whose positions differ by a few cm. On the robot it is used like Watt: Target panel on, card 4 says it takes the command.
+6. Going back, if anything fails: `cd ~/Projects/rwr_il && git switch manifest-columns` (everything that ran before runs again; only Run 51 cannot load).
+7. If steps 1-4 passed: stay on `task-command-focus-robot`. Tell the person: every policy, old and new, runs from this branch; no switching per policy.
+
+Report back in `ROBOT_PC_STATE.md`:
+- rwr_il branch and commit before (step 1) and after (step 2), and the setup table row for `rwr_il`;
+- the line printed in step 3;
+- the lines printed in step 4 (and which run ids, if others were used);
+- whether Run 51 was pulled and checked (step 5), with its lines;
+- anything blocked, and why.
