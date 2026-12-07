@@ -42,11 +42,17 @@ def test_settings_validate_and_persist(tmp_path):
     assert d.preset("2.1") == {"run": "A", "ckpt": "checkpoints/best_model.pth", "red_run": "", "red_ckpt": "", "start_pose": "drop_red"}   # no switch outside 2.2
     d.set({"preset": {"subtask": "2.2", "run": "B", "red_run": "R", "red_ckpt": "c"}})
     assert d.preset("2.2")["red_run"] == "R"
-    for bad in ({"subtask": "9"}, {"controller": "x"}, {"margin_s": 99}, {"max_run_s": 1}, {"preset": {"start_pose": "moon"}}):
+    assert d.grasp_reset == 0 and d.info()["grasp_reset"] == 0   # the failed-grasp check is off unless chosen
+    d.set({"grasp_reset": "3"})
+    for bad in ({"subtask": "9"}, {"controller": "x"}, {"margin_s": 99}, {"max_run_s": 1}, {"preset": {"start_pose": "moon"}},
+                {"grasp_reset": 1}, {"grasp_reset": 7}, {"grasp_reset": "x"}):
         with pytest.raises(D.DemoError):
             d.set(bad)
     e = fresh(tmp_path)   # read back
     assert (e.on, e.subtask, e.controller, e.margin_s) == (True, "2.1", "impedance", 2.0)
+    assert e.grasp_reset == 3
+    e.set({"grasp_reset": 0})
+    assert fresh(tmp_path).grasp_reset == 0
     assert e.preset("2.1")["start_pose"] == "drop_red" and e.preset("2.2")["run"] == "B"
 
 
@@ -277,3 +283,188 @@ def test_server_flow(S):
             S.relay.stop() if S.relay.running else None
             post("/api/inference/stop")
             wait(lambda: not st()["procs"]["inference"]["running"], 25)
+
+
+def test_failed_grasp_check(S):
+    """The failed-grasp check: APE reads the policy's hand output and the thumb current, and after N failed grasps in a
+    row stops the policy, moves to the center pose and starts the policy again, while the run goes on as one run."""
+    from fastapi.testclient import TestClient
+
+    all3 = ("20261204-110000_all3_act", "checkpoints/best_model.pth")
+    state = {"feed": True, "current": 120.0}
+    moves = []
+
+    def feed():
+        while state["feed"]:
+            m = S.monitor
+            if m is not None:
+                m.robot, m.robot_stamp, m.checks = {"mode": "ready", "mode_id": 2, "success_rate": 1.0, "current_errors": [], "last_motion_errors": []}, time.time(), {"controller_listening": 1}
+                m.arm_pos, m.arm_stamp = (0.45, 0.0, 0.40), time.time()
+                if state["current"] is not None:   # the hand node's motor currents (mA), thumb = joint 1
+                    m.tele["hand_current"] = [50.0, state["current"]] + [50.0] * 15
+                    m.stamps["hand_current"] = [time.time()]
+            time.sleep(0.05)
+
+    def grasp(current=120.0, steps=12):
+        """One hand closing of the policy, step by step as the ROS callback delivers it."""
+        state["current"] = current
+        time.sleep(0.15)
+        for flex in [0.10] + [0.60] * steps + [0.10]:
+            S.grasp_guard.feed([flex] * 17)
+
+    def move2center():
+        moves.append(time.time())
+        assert not S.inference.policy_on   # the policy is stopped before the arm is moved
+        S.monitor.move_until = time.time() + state.get("move_s", 0.6)
+        return "The arm is moving to the center pose."
+
+    saved = (S.operate.move2center, S.operate.move_stop)
+    S.operate.move2center = move2center
+    S.operate.move_stop = lambda: moves.append("stopped") or setattr(S.monitor, "move_until", 0.0)
+    with TestClient(S.app) as c:
+        S.monitor.policy_command = lambda text: S.inference.write(text.encode() + b"\n")
+        S.inference.node_ready = lambda: True
+        S.stcheck.blocking = lambda: []
+        threading.Thread(target=feed, daemon=True).start()
+        post = lambda path, body=None: c.post(path, json=body or {})
+        status = lambda: c.get("/api/status").json()
+        inf = lambda: status()["procs"]["inference"]
+        pre = lambda: {i["title"]: i for i in status()["demo"]["preflight"]}
+
+        def wait(cond, seconds=15):
+            end = time.time() + seconds
+            while time.time() < end:
+                if cond():
+                    return True
+                time.sleep(0.05)
+            return False
+
+        def stop_launch():
+            post("/api/inference/stop")
+            assert wait(lambda: not inf()["running"], 25)
+
+        def start_run():
+            time.sleep(1.2)   # run ids are per second
+            r = post("/api/demo/start")
+            assert r.status_code == 200, r.text
+            assert wait(lambda: inf()["policy_on"])
+
+        def end_run():
+            assert post("/api/demo/stop").status_code == 200
+            assert wait(lambda: status()["demo"]["current"] is None, 10)
+            assert wait(lambda: status()["eval"]["state"] == "idle", 30)
+            return c.get("/api/eval").json()["trials"][0]
+
+        try:
+            body = {"run": all3[0], "ckpt": all3[1], "preview": False, "override": True}
+            for bad in (1, 7, "three"):
+                assert post("/api/inference/start", {**body, "grasp_reset": bad}).status_code == 400
+            assert post("/api/inference/start", {**body, "grasp_reset": 3, "recovery": {"session": "s99_2026-12-07_test"}}).status_code == 400
+            post("/api/demo/settings", {"on": True, "subtask": "2.1", "controller": "multipanda", "grasp_reset": 0, "preset": {"subtask": "2.1", "run": all3[0], "ckpt": all3[1]}})
+
+            # off by default: failed grasps change nothing
+            assert post("/api/inference/start", body).status_code == 200
+            assert inf()["grasp_reset"] == 0 and inf()["grasp"] is None and "Failed-grasp check" not in pre()
+            start_run()
+            for _ in range(5):
+                grasp()
+            time.sleep(0.5)
+            assert moves == [] and inf()["policy_on"]
+            assert "grasp_returns" not in end_run()
+            stop_launch()
+            # a preview never gets it
+            assert post("/api/inference/start", {**body, "preview": True, "grasp_reset": 3}).status_code == 200
+            assert inf()["grasp_reset"] == 0
+            stop_launch()
+
+            # on: the Checks table follows the launch, the card's setting and the motor currents
+            post("/api/demo/settings", {"grasp_reset": 3})
+            assert post("/api/inference/start", {**body, "grasp_reset": 4}).status_code == 200
+            assert pre()["Failed-grasp check"]["status"] == "warn"   # the launch has 4, the card says 3
+            stop_launch()
+            assert post("/api/inference/start", {**body, "grasp_reset": 3}).status_code == 200
+            assert pre()["Failed-grasp check"]["status"] == "ok" and inf()["grasp"]["fails"] == 3
+            # the launch never hears of it: APE only reads
+            assert not any(a.split(":=")[0].startswith("grasp") for a in S.inference.argv)   # (the checkout path may hold the word)
+
+            # run 1: two failed grasps and a held cube are no reason; three failed in a row are
+            start_run()
+            grasp(); grasp(); grasp(900.0)
+            assert inf()["grasp"]["streak"] == 0 and inf()["grasp"]["last"]["outcome"] == "held"
+            grasp(); grasp()
+            assert inf()["grasp"]["streak"] == 2 and moves == []
+            grasp()
+            assert wait(lambda: inf()["grasp"]["state"] == "moving", 5)
+            assert not inf()["policy_on"]
+            s = status()
+            assert s["demo"]["current"] and s["eval"]["state"] == "running"   # the run goes on while the arm moves back
+            r = post("/api/inference/cmd/start", {"override": True})
+            assert r.status_code == 409 and "failed-grasp check" in r.json()["detail"]   # nobody starts it in between
+            assert wait(lambda: inf()["policy_on"] and not inf()["grasp"]["state"], 8)
+            g = inf()["grasp"]
+            assert len(moves) == 1 and len(g["returns"]) == 1 and g["returns"][0]["result"] == "policy started again at the center pose"
+            assert g["streak"] == 0 and status()["demo"]["current"]["n"] == 2 and status()["eval"]["state"] == "running"   # still the same run (the second of this test)
+            grasp(); grasp()
+            assert len(moves) == 1   # the row starts again after a move back
+            grasp()
+            assert wait(lambda: len(inf()["grasp"]["returns"]) == 2 and inf()["policy_on"] and not inf()["grasp"]["state"], 10)
+            t = end_run()
+            assert t["grasp_fail_reset"] == 3 and len(t["grasp_returns"]) == 2 and t["grasp_counts"]["failed"] == 8
+            assert all(r["took_s"] is not None and r["inference_log"] for r in t["grasp_returns"])
+            assert t["end_reason"] == "operator" and len(status()["demo"]["runs"]["2.1"]) == 2   # one run, not three
+
+            # run 2: Stop run during the move back: the move stops and the policy is not started again
+            state["move_s"] = 5.0
+            start_run()
+            assert inf()["grasp"]["returns"] == []   # a new run counts from zero
+            grasp(); grasp(); grasp()
+            assert wait(lambda: inf()["grasp"]["state"] == "moving", 5)
+            assert post("/api/demo/stop").status_code == 200
+            assert wait(lambda: not inf()["grasp"]["state"], 5) and "stopped" in moves
+            time.sleep(1.0)
+            assert not inf()["policy_on"] and inf()["grasp"]["returns"][0]["result"] == "stopped by the operator"
+            assert wait(lambda: status()["demo"]["current"] is None, 10)
+            assert wait(lambda: status()["eval"]["state"] == "idle", 30)
+            state["move_s"] = 0.6
+
+            # run 3: the move is refused (here: by the stand-in): the policy starts again where the arm is
+            def refused():
+                raise S.ControlError("The robot is not ready (reflex).")
+            S.operate.move2center = refused
+            start_run()
+            grasp(); grasp(); grasp()
+            assert wait(lambda: len(inf()["grasp"]["returns"]) == 1 and inf()["policy_on"] and not inf()["grasp"]["state"], 10)
+            assert "no move (The robot is not ready (reflex).)" in inf()["grasp"]["returns"][0]["result"]
+            S.operate.move2center = move2center
+
+            # without motor currents no grasp is judged and nothing happens
+            n = len(moves)
+            state["current"] = None
+            time.sleep(0.8)
+            assert pre()["Failed-grasp check"]["status"] == "bad"
+            for _ in range(5):
+                grasp(None)
+            time.sleep(0.5)
+            assert len(moves) == n and inf()["policy_on"] and inf()["grasp"]["counts"]["unknown"] == 5
+            end_run()
+
+            # the TA's time runs out during the move back: the run ends there, no new start
+            state.update(current=120.0, move_s=1.5)
+            D.TA_SECONDS = 1.0
+            post("/api/demo/settings", {"margin_s": 0.5})
+            start_run()
+            assert post("/api/demo/ta").status_code == 200
+            grasp(); grasp(); grasp()
+            assert wait(lambda: status()["demo"]["current"] is None, 10)
+            last = status()["demo"]["runs"]["2.1"][-1]
+            assert last["end_reason"].startswith("stopped by APE") and not inf()["policy_on"]
+            assert inf()["grasp"]["returns"][0]["result"] == "the run's time was over"
+            assert wait(lambda: status()["eval"]["state"] == "idle", 30)
+            assert c.get("/api/eval").json()["trials"][0]["end_reason"] == "demo_time"
+        finally:
+            state["feed"] = False
+            S.operate.move2center, S.operate.move_stop = saved
+            D.TA_SECONDS = 30.0
+            post("/api/demo/settings", {"on": False, "grasp_reset": 0, "margin_s": 3})
+            post("/api/inference/stop")
+            wait(lambda: not inf()["running"], 25)

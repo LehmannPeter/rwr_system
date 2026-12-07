@@ -52,6 +52,7 @@ import recovery as recovery_mode
 import station_check
 import colour_switch
 import demo_day
+import grasp_watch
 WORKSPACE = Path(os.environ.get("RWR_WS", Path.home() / "rwr_humble_ws"))
 DATA = WORKSPACE / "data"  # raw/<session>/, processed/<session>_10hz/, datasets/<version>/, manifest.csv
 RAW = DATA / "raw"
@@ -454,6 +455,7 @@ class InferenceProc(PtyProcess):
         self.preview, self.run, self.ckpt, self.arm_init = True, None, None, False
         self.red_run, self.red_ckpt = None, None   # colour switch: the policy run for a red cube (run, ckpt above: all others)
         self.init_pose = None      # where this launch's init_arm goes: the center pose as [x, y, z, qx, qy, qz, qw]
+        self.grasp_reset = 0       # failed-grasp check of this launch (GraspGuard): failed grasps in a row before the arm goes back (0 = off)
         self._clear()
 
     def _clear(self):
@@ -473,13 +475,15 @@ class InferenceProc(PtyProcess):
         self.switch = None         # colour switch: the last decision at Start policy (colour_switch.collect)
         self.switch_fresh = False  # the decision was made for the start the node reports next (else it was started elsewhere)
 
-    def begin(self, argv, run, ckpt, preview, arm_init, init_pose=None, red=None):
+    def begin(self, argv, run, ckpt, preview, arm_init, init_pose=None, red=None, grasp_reset=0):
         if self.running:
             raise RuntimeError("The policy launch is already running")
         self._clear()
         self.run, self.ckpt, self.preview, self.arm_init = run, ckpt, bool(preview), bool(arm_init)
         self.red_run, self.red_ckpt = red if red else (None, None)
         self.init_pose = list(init_pose) if arm_init and init_pose else None
+        self.grasp_reset = int(grasp_reset or 0)
+        self.argv = list(argv)   # what was started (read by the tests)
         self.start(argv, cwd=WORKSPACE, env=ROS_ENV)
 
     def on_output(self, data):
@@ -490,6 +494,7 @@ class InferenceProc(PtyProcess):
                 self.log_file = line.split("Started new log file:", 1)[1].strip()
             if "Policy started." in line:
                 self.policy_on, self.policy_since, self.pauses, self.last_pause, self.slow, self.note = True, time.time(), 0, None, 0, ""
+                grasp_guard.policy_started()
                 self.active = "red" if "Running the red policy" in line else "main"
                 if not self.switch_fresh:   # started from a terminal: the camera was not asked for this run
                     self.switch = None
@@ -547,6 +552,7 @@ class InferenceProc(PtyProcess):
             init_target="center" if self.arm_init and self.init_pose else None, policy_on=self.policy_on and self.running,
             policy_for=(time.time() - self.policy_since) if self.policy_on and self.policy_since else None,
             init=self.init, problems=self.problems, pauses=self.pauses, slow=self.slow, note=self.note,
+            grasp_reset=self.grasp_reset, grasp=grasp_guard.info() if self.running and self.grasp_reset else None,
             last_pause={"age": time.time() - self.last_pause[0], "text": self.last_pause[1]} if self.last_pause else None,
             node_ready=self.node_ready(),
             producing=bool(monitor and monitor.policy_running),
@@ -759,7 +765,14 @@ class RosMonitor:
                 evals.feed("policy_arm", self.tele["policy_arm"])
 
             node.create_subscription(PoseStamped, "/policy_inference/actions_arm", on_policy_arm, 10)
-            node.create_subscription(Float32MultiArray, "/policy_inference/actions_hand", floats("policy_hand", 4), 10)
+
+            def on_policy_hand(msg):   # one message per policy step
+                mark("policy_hand")
+                self.tele["policy_hand"] = [round(float(v), 4) for v in msg.data]
+                evals.feed("policy_hand", self.tele["policy_hand"])
+                grasp_guard.feed(self.tele["policy_hand"])
+
+            node.create_subscription(Float32MultiArray, "/policy_inference/actions_hand", on_policy_hand, 10)
 
             def on_policy_timing(msg):   # one per policy step, from the inference node
                 if len(msg.data) >= 5:
@@ -1946,6 +1959,139 @@ job = PtyProcess("job")  # transfer and clear of recorded demos, evaluation uplo
 # I/O scheduler ("none"), so it would do nothing. Uploads go out over wifi/VPN, not the robot's wired link.
 BACKGROUND = ["nice", "-n", "19"]
 job.dataset = None
+class GraspGuard:
+    """Failed-grasp check (grasp_watch.py, since 2026-12-07; off unless the launch was started with it). APE only reads:
+    the policy's hand output and the thumb motor's current. After the chosen number of failed grasps in a row it does
+    what a person would do in the page: Stop policy, Move to center (the Operate card's smooth move, hand open), Start
+    policy again with the same policy. While that goes on (`busy`) the evaluated run and the Demo day run are kept
+    going, as one run. A Stop from the page or the end of the launch ends it without a new start."""
+
+    CURRENT_MAX_AGE_S = 0.5
+
+    def __init__(self):
+        self.watch = None
+        self.state = ""        # "", "stopping", "moving" or "starting"
+        self.returns = []      # this run: {at_s, took_s, result, inference_log}
+        self.t0 = None         # when the person started the policy of this run
+        self.last = None       # ("held" | "failed" | "unknown", time) of the last judged grasp
+        self._cancel = ""
+
+    @property
+    def busy(self):
+        return bool(self.state)
+
+    def arm(self, fails):
+        """A new policy launch: the check with this many failed grasps in a row, or off (0)."""
+        self.watch = grasp_watch.GraspWatch(fails) if fails else None
+        self.state, self.returns, self.t0, self.last, self._cancel = "", [], None, None, ""
+
+    def policy_started(self):
+        """The node says "Policy started.": by a person (a new run), or by this check after a move back."""
+        if self.state == "starting":
+            if self.returns:
+                self.returns[-1]["inference_log"] = inference.log_file   # the node begins a new log file at each start
+            return
+        self.returns, self.t0, self.last = [], time.time(), None
+        if self.watch is not None:
+            self.watch.reset()
+
+    def current_fresh(self):
+        times = monitor.stamps.get("hand_current") if monitor else None
+        return bool(times and time.time() - times[-1] <= self.CURRENT_MAX_AGE_S)
+
+    def feed(self, hand):
+        """One policy step (called from the ROS thread): the policy's hand output."""
+        if self.watch is None or self.busy or not (inference.running and inference.policy_on) or inference.preview:
+            return
+        current = monitor.tele.get("hand_current") if self.current_fresh() else None
+        thumb = current[grasp_watch.THUMB_JOINT] if current and len(current) > grasp_watch.THUMB_JOINT else None
+        outcome = self.watch.step(hand_flex(hand), thumb)
+        if outcome:
+            self.last = (outcome, time.time())
+        if self.watch.due:
+            self.watch.clear_streak()
+            self.state, self._cancel = "stopping", ""
+            threading.Thread(target=self._go_back, daemon=True).start()
+
+    def cancel(self, why):
+        """A person stopped the policy or the launch: no new start, and a move in progress stops."""
+        if not self.busy:
+            return
+        self._cancel = why
+        if self.state == "moving":
+            try:
+                operate.move_stop()
+            except Exception:
+                pass
+
+    def _wait(self, cond, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            if cond():
+                return True
+            if self._cancel or not inference.running:
+                return False
+            time.sleep(0.05)
+        return cond()
+
+    def _go_back(self):
+        began = time.time()
+        entry = {"at_s": round(began - (self.t0 or began), 1), "took_s": None, "result": "", "inference_log": None}
+        self.returns.append(entry)
+        red = inference.active == "red"   # colour switch: the same policy runs again
+        result = ""
+        try:
+            monitor.policy_command("stop")
+            if not self._wait(lambda: not inference.policy_on, 3.0):
+                result = self._cancel or "the policy did not stop"
+                return
+            self._wait(lambda: not monitor.commands_flowing, 2.0)   # the move is refused while commands still arrive
+            if self._cancel or not inference.running:
+                result = self._cancel or "the policy launch stopped"
+                return
+            self.state = "moving"
+            moved = ""
+            try:
+                operate.move2center()
+                self._wait(lambda: time.time() >= monitor.move_until, 30.0)
+            except (ControlError, HTTPException) as exc:
+                moved = f"no move ({getattr(exc, 'detail', None) or exc})"
+            if self._cancel or not inference.running:
+                result = self._cancel or "the policy launch stopped"
+                return
+            due = demo.stop_due() if demo.current else ""
+            if due:   # the run's time ran out during the move: it ends here, as the Demo day card would end it
+                _demo_stop.update(sent=time.time(), reason=f"stopped by APE: {due}")
+                if evals.state == "running" and evals.current and not evals.current.get("end_reason"):
+                    evals.current["end_reason"] = "demo_time"
+                result = "the run's time was over"
+                return
+            self.state = "starting"
+            operate.relax_after_start, operate.hand_open_until = False, None
+            operate._torque(True)   # the fingers need power to follow the policy
+            inference.switch_fresh = True   # keep what the colour switch saw at the start of the run
+            monitor.policy_command("start red" if red else "start")
+            if self._wait(lambda: inference.policy_on, 3.0):
+                result = "policy started again" + (f", {moved}" if moved else " at the center pose")
+            else:
+                result = self._cancel or "the policy did not start again"
+                inference.note = "Failed-grasp check: the policy did not start again after the move to the center pose. See the Log."
+        except Exception as exc:
+            result = f"error: {type(exc).__name__}: {exc}"
+        finally:
+            entry["took_s"], entry["result"] = round(time.time() - began, 1), result
+            if self.watch is not None:
+                self.watch.reset()
+            self.state = ""   # last: until here the run counts as going on
+
+    def info(self):
+        w = self.watch
+        return {"fails": w.limit if w else 0, "state": self.state, "streak": w.streak if w else 0, "counts": dict(w.counts) if w else None,
+                "returns": [dict(r) for r in self.returns], "current_fresh": self.current_fresh(),
+                "last": {"outcome": self.last[0], "ago": round(time.time() - self.last[1], 1)} if self.last else None}
+
+
+grasp_guard = GraspGuard()
 inference = InferenceProc()
 
 
@@ -2289,6 +2435,7 @@ def policy_command(action, override=False, demo_run=False):
     if not inference.running:
         raise ControlError("Start the policy launch first.")
     if action == "stop":   # always allowed; it also ends a move to the center pose
+        grasp_guard.cancel("stopped by the operator")
         if evals.state == "running" and not evals.current["end_reason"]:
             evals.current["end_reason"] = "operator"   # the evaluation of this run ends with it
         monitor.policy_command("stop")
@@ -2297,6 +2444,8 @@ def policy_command(action, override=False, demo_run=False):
         return ""
     if not inference.node_ready():
         raise ControlError("The policy is still loading. Wait until the card says it is ready.")
+    if grasp_guard.busy:
+        raise ControlError("The failed-grasp check is bringing the arm back to the center pose and starts the policy again by itself. Press Stop policy to end the run.")
     if inference.init == "moving":
         raise ControlError("The arm is still moving to the center pose. Wait, or press Stop policy.")
     if monitor.moving:
@@ -2466,6 +2615,10 @@ def _demo_failed_checks(p):
     return failed
 
 
+def _grasp_text(n):
+    return f"the failed-grasp check at {n}" if n else "the failed-grasp check off"
+
+
 DEMO_START_POSES = {"center": CENTER_POS, "drop_red": DROP_POS["red"]}
 
 
@@ -2503,6 +2656,14 @@ def demo_preflight():
         add("Policy launch", "warn", "Loading the policy.")
     else:
         add("Policy launch", "ok", "Live, policy loaded" + (" (both policies of the colour switch)." if inference.red_run else "."))
+    want_gr = demo.grasp_reset
+    if inference.running and not inference.preview and (want_gr or inference.grasp_reset):
+        if inference.grasp_reset != want_gr:
+            add("Failed-grasp check", "warn", f"The launch was started with {_grasp_text(inference.grasp_reset)}, the card says {_grasp_text(want_gr)}. Stop the launch and start it again.")
+        elif not grasp_guard.current_fresh():
+            add("Failed-grasp check", "warn" if not inference.node_ready() else "bad", "No hand motor currents arrive: without them no grasp is judged and the arm is never sent back.")
+        else:
+            add("Failed-grasp check", "ok", f"On: after {want_gr} failed grasps in a row APE stops the policy, moves the arm to the center pose and starts the policy again.")
     hand = [x for x in (inference.problems or []) if "hand" in x.lower()]
     if inference.running and hand:
         add("ORCA hand", "bad", hand[-1][-200:] + " Plug in or power the hand, then start the launch again.")
@@ -2565,6 +2726,8 @@ def demo_watch():
                         evals.current["end_reason"] = "demo_time"
                     policy_command("stop")
                 continue
+            if grasp_guard.busy:
+                continue   # the failed-grasp check is bringing the arm back: the run goes on
             if not seen["on"] and time.time() - entry["t0"] < 6.0:
                 continue   # the start command is on its way to the inference node
             reason = _demo_stop["reason"] or (inference.note if inference.note else "") or ("the policy launch stopped" if not inference.running else "stopped")
@@ -2578,7 +2741,7 @@ def demo_watch():
 
 @app.post("/api/demo/settings")
 async def demo_settings(request: Request):
-    """on, subtask, controller, margin_s, max_run_s, preset {subtask, run, ckpt, red_run, red_ckpt, start_pose}."""
+    """on, subtask, controller, margin_s, max_run_s, grasp_reset, preset {subtask, run, ckpt, red_run, red_ckpt, start_pose}."""
     try:
         body = await request.json()
     except Exception:
@@ -2664,6 +2827,9 @@ def policy_check(run: str, ckpt: str):
         raise HTTPException(404, str(exc))
 
 
+GRASP_RESET_MIN, GRASP_RESET_MAX = 2, 6
+
+
 @app.post("/api/inference/start")
 async def inference_start(request: Request):
     """Start the inference launch: cameras, ORCA hand and the policy. Nothing moves the arm until the policy is started."""
@@ -2696,6 +2862,16 @@ async def inference_start(request: Request):
     if failed and not preview and not body.get("override"):
         raise HTTPException(409, "Not started live, because a check failed: " + "; ".join(failed) + ". Fix it, or confirm in the page that you want to run anyway.")
     session = str((body.get("recovery") or {}).get("session") or "").strip() if isinstance(body.get("recovery"), dict) else ""
+    try:   # failed-grasp check (GraspGuard): failed grasps in a row before the arm goes back to the center pose; 0 = off
+        grasp_reset = int(body.get("grasp_reset") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Failed-grasp check: a whole number of failed grasps, or 0 for off.")
+    if grasp_reset and not GRASP_RESET_MIN <= grasp_reset <= GRASP_RESET_MAX:
+        raise HTTPException(400, f"Failed-grasp check: between {GRASP_RESET_MIN} and {GRASP_RESET_MAX} failed grasps in a row, or 0 for off.")
+    if grasp_reset and session:
+        raise HTTPException(400, "The failed-grasp check cannot be used in teleop recovery mode: the operator takes over there.")
+    if preview:
+        grasp_reset = 0   # a preview sends nothing to the arm
     if session:
         if not DATASET_NAME.match(session):
             raise HTTPException(400, "Session name: letters, digits, _ and - only, starting with a letter or digit, e.g. s22_2026-12-01_opA.")
@@ -2713,7 +2889,8 @@ async def inference_start(request: Request):
         pose = operate.center_pose()
         args += ["allow_arm_init:=true", "arm_init_pose:=[" + ",".join(f"{v:.6f}" for v in pose) + "]"]
     test_cmd = os.environ.get("APE_INFERENCE_TEST_CMD")   # tests only: a stand-in for the launch
-    inference.begin(json.loads(test_cmd) + args[3:] if test_cmd else ros2_cmd(*args), run, ckpt, preview, arm_init, pose, red=red)
+    inference.begin(json.loads(test_cmd) + args[3:] if test_cmd else ros2_cmd(*args), run, ckpt, preview, arm_init, pose, red=red, grasp_reset=grasp_reset)
+    grasp_guard.arm(grasp_reset)
     operate.reset(dataset=session or None)
     if session:
         recovery.launch_started(session, preview)
@@ -2730,6 +2907,7 @@ async def inference_stop(request: Request):
         body = {}
     if recovery.active and (recovery.operator_has_control() or operate.rec in ("recording", "review", "saving")) and not body.get("force"):
         raise HTTPException(409, "A recovery demo is being recorded or saved: stopping the launch now loses it.")
+    grasp_guard.cancel("the policy launch was stopped")
     if inference.running and monitor:
         try:
             monitor.policy_command("stop")   # end the action stream before the nodes go down
@@ -2780,6 +2958,9 @@ def _eval_meta(failed=(), run=None, ckpt=None, switch=None):
         "run": run, "ckpt": ckpt, "algo": info.get("algo", ""), "dataset": info.get("dataset", ""),
         "note": "", "failed_checks": list(failed), "rwr_system_commit": _git_commit(),
         "target_at_start": target.message(),
+        # since 2026-12-07: failed-grasp check of this launch (failed grasps in a row before the arm goes back; 0 = off).
+        # When it acted is added at the end of the run: grasp_returns.
+        "grasp_fail_reset": inference.grasp_reset,
         "recovery_mode": recovery.trial_meta(),   # started in teleop recovery mode: leave it out of policy comparisons
         "station": {"end_effector_parameters": getattr(monitor, "ee_params", None), "calibration": station.calibration(),
                     "center_yaw_deg": operate.center_yaw(), "hand_temp_start": monitor.tele.get("hand_temp") if monitor else None,
@@ -2833,7 +3014,7 @@ def eval_watch():
                     live.reset(inference.policy_since)
                 elif now - tr["asked"] > 6.0:
                     evals.cancel("The run was not recorded: the inference node did not start the policy. See the Log in card 4.")
-            elif evals.state == "running" and not on:
+            elif evals.state == "running" and not on and not grasp_guard.busy:   # during a move back of the failed-grasp check the run goes on
                 robot = monitor.info()["robot"]
                 reason = "launch_stopped" if not inference.running else "robot" if inference.note else "stopped"
                 evals.finish(reason, {
@@ -2841,6 +3022,9 @@ def eval_watch():
                     "timing": monitor.policy_timing(window=now - tr["t0"] + 5.0, since=tr["t0"]),
                     "policy_pauses": inference.pauses, "policy_slow_steps": inference.slow, "policy_problems": list(inference.problems),
                     "hand_temp_end": monitor.tele.get("hand_temp"), "live": live.result(),
+                    # failed-grasp check: each move back {at_s, took_s, result, inference_log: the node's log file after it}
+                    **({"grasp_returns": [dict(r) for r in grasp_guard.returns], "grasp_counts": dict(grasp_guard.watch.counts)}
+                       if inference.grasp_reset and grasp_guard.watch is not None else {}),
                     # read again at the end: differs from station.end_effector_parameters if someone changed it during the run
                     "end_effector_parameters_end": getattr(monitor, "ee_params", None),
                 })
